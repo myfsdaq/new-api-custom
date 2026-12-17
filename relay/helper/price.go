@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -59,9 +60,11 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	}
 
-	if relayInfo.ChannelMeta != nil {
-		groupRatioInfo.GroupRatio *= relayInfo.ChannelSetting.ModelRatio(relayInfo.GetBillingModelName())
+	channelSetting, ok := common.GetContextKeyType[dto.ChannelSettings](ctx, constant.ContextKeyChannelSetting)
+	if !ok && relayInfo.ChannelMeta != nil {
+		channelSetting = relayInfo.ChannelSetting
 	}
+	groupRatioInfo.GroupRatio *= channelSetting.ModelRatio(relayInfo.GetBillingModelName())
 
 	return groupRatioInfo
 }

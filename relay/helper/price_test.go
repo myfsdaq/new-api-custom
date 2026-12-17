@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -127,6 +128,32 @@ func TestFixedPricePreConsumeAndRealtimeRejection(t *testing.T) {
 			assert.Equal(t, 0.01, *info.TieredBillingSnapshot.EstimatedFixedPrice)
 		})
 	}
+}
+
+func TestModelPriceHelperAppliesChannelModelRatio(t *testing.T) {
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"fixed-test":"tiered_expr"}`,
+		"billing_setting.billing_expr":    `{"fixed-test":"tier(\"base\", fixed(0.01))"}`,
+		"group_ratio_setting.group_ratio": `{"default":2}`,
+	}))
+
+	var settings dto.ChannelSettings
+	require.NoError(t, common.UnmarshalJsonStr(`{"model_ratios":{"fixed-test":2}}`, &settings))
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	common.SetContextKey(ctx, constant.ContextKeyChannelSetting, settings)
+	info := &relaycommon.RelayInfo{OriginModelName: "fixed-test", UserGroup: "default", UsingGroup: "default", BillingRequestInput: &billingexpr.RequestInput{}}
+	require.Nil(t, info.ChannelMeta)
+	price, err := ModelPriceHelper(ctx, info, 0, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	assert.Equal(t, 4.0, price.GroupRatioInfo.GroupRatio)
+	assert.Equal(t, 20000, price.QuotaToPreConsume)
 }
 
 func TestModelPriceHelperTieredInputPreConsumeMultiplier(t *testing.T) {
