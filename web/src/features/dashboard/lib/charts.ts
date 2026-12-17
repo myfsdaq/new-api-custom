@@ -23,6 +23,7 @@ import type {
   QuotaDataItem,
   ProcessedChartData,
   ProcessedUserChartData,
+  UserConsumptionStats,
 } from '@/features/dashboard/types'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
@@ -719,6 +720,7 @@ export function processUserChartData(
   const formatVal = (raw: number) => renderQuotaCompat(raw, 2)
 
   const emptyResult: ProcessedUserChartData = {
+    userStats: [],
     spec_user_rank: {
       type: 'bar',
       data: [{ id: 'userRankData', values: [] }],
@@ -755,22 +757,35 @@ export function processUserChartData(
 
   if (!data || data.length === 0) return emptyResult
 
-  const userQuotaTotal = new Map<string, number>()
+  const userStatsMap = new Map<string, UserConsumptionStats>()
   data.forEach((item) => {
     const username = item.username || 'unknown'
-    const prev = userQuotaTotal.get(username) || 0
-    userQuotaTotal.set(username, prev + (Number(item.quota) || 0))
+    const previous = userStatsMap.get(username)
+    const promptTokens = Number(item.prompt_tokens) || 0
+    const completionTokens = Number(item.completion_tokens) || 0
+    userStatsMap.set(username, {
+      username,
+      requests: (previous?.requests || 0) + (Number(item.count) || 0),
+      quota: (previous?.quota || 0) + (Number(item.quota) || 0),
+      promptTokens: (previous?.promptTokens || 0) + promptTokens,
+      completionTokens: (previous?.completionTokens || 0) + completionTokens,
+      totalTokens:
+        (previous?.totalTokens || 0) +
+        (Number(item.total_tokens) || promptTokens + completionTokens),
+    })
   })
 
-  const sorted = [...userQuotaTotal.entries()].sort((a, b) => b[1] - a[1])
-  const topUsers = sorted.slice(0, limit).map(([u]) => u)
+  const sorted = [...userStatsMap.values()].sort((a, b) => b.quota - a.quota)
+  const topUsers = sorted.slice(0, limit).map((stats) => stats.username)
   const topUserSet = new Set(topUsers)
-  const totalQuota = sorted.slice(0, limit).reduce((s, [, q]) => s + q, 0)
+  const totalQuota = sorted
+    .slice(0, limit)
+    .reduce((sum, stats) => sum + stats.quota, 0)
 
-  const rankValues = sorted.slice(0, limit).map(([username, quota]) => ({
-    User: username,
-    rawQuota: quota,
-    Usage: Number((quota / quotaPerUnit).toFixed(4)),
+  const rankValues = sorted.slice(0, limit).map((stats) => ({
+    User: stats.username,
+    rawQuota: stats.quota,
+    Usage: Number((stats.quota / quotaPerUnit).toFixed(4)),
   }))
 
   const userColorMap = topUsers.reduce<Record<string, string>>(
@@ -821,6 +836,7 @@ export function processUserChartData(
   })
 
   return {
+    userStats: sorted.slice(0, limit),
     spec_user_rank: {
       type: 'bar',
       data: [{ id: 'userRankData', values: rankValues }],

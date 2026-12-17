@@ -258,3 +258,31 @@ describe('New API channel task plugin extensions', () => {
     )
   })
 })
+
+describe('Channel model ratios', () => {
+  test('round-trips per-model ratios through channel settings', () => {
+    const payload = transformFormDataToCreatePayload(
+      channelFormSchema.parse({
+        ...newAPIForm('https://gateway.example'),
+        model_ratios: { 'gpt-5': 1.5 },
+      })
+    )
+    const setting = payload.channel.setting ?? '{}'
+    expect(JSON.parse(setting).model_ratios).toEqual({ 'gpt-5': 1.5 })
+
+    const channel = channelSchema.parse({
+      ...payload.channel,
+      id: 7,
+      status: 1,
+      created_time: 1,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+      other: '',
+      remark: '',
+    })
+    expect(transformChannelToFormDefaults(channel).model_ratios).toEqual({
+      'gpt-5': 1.5,
+    })
+  })
+})

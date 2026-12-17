@@ -59,6 +59,10 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	}
 
+	if relayInfo.ChannelMeta != nil {
+		groupRatioInfo.GroupRatio *= relayInfo.ChannelSetting.ModelRatio(relayInfo.GetBillingModelName())
+	}
+
 	return groupRatioInfo
 }
 

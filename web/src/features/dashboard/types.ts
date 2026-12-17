@@ -31,8 +31,20 @@ export interface QuotaDataItem {
   cache_read_tokens?: number
   cache_creation_tokens?: number
   token_used?: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
   count?: number
   quota?: number
+}
+
+export interface UserConsumptionStats {
+  username: string
+  requests: number
+  quota: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
 }
 
 export interface FlowQuotaDataItem {
@@ -251,6 +263,7 @@ export interface ProcessedChartData {
 export interface ProcessedUserChartData {
   spec_user_rank: VChartSpec
   spec_user_trend: VChartSpec
+  userStats: UserConsumptionStats[]
 }
 
 // ============================================================================

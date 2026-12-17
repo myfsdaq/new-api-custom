@@ -154,3 +154,54 @@ describe.each(cases)('dashboard $granularity chart chronology', (scenario) => {
     }
   })
 })
+
+test('aggregates repeated user rows into prompt, completion, and total token statistics', () => {
+  const result = processUserChartData([
+    {
+      username: 'alice',
+      created_at: 3600,
+      count: 2,
+      quota: 50,
+      prompt_tokens: 10,
+      completion_tokens: 20,
+      total_tokens: 30,
+    },
+    {
+      username: 'alice',
+      created_at: 7200,
+      count: 1,
+      quota: 25,
+      prompt_tokens: 5,
+      completion_tokens: 7,
+      total_tokens: 12,
+    },
+    {
+      username: 'bob',
+      created_at: 3600,
+      count: 4,
+      quota: 100,
+      prompt_tokens: 3,
+      completion_tokens: 4,
+      total_tokens: 7,
+    },
+  ])
+
+  expect(result.userStats).toEqual([
+    {
+      username: 'bob',
+      requests: 4,
+      quota: 100,
+      promptTokens: 3,
+      completionTokens: 4,
+      totalTokens: 7,
+    },
+    {
+      username: 'alice',
+      requests: 3,
+      quota: 75,
+      promptTokens: 15,
+      completionTokens: 27,
+      totalTokens: 42,
+    },
+  ])
+})

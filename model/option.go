@@ -49,6 +49,14 @@ func InitOptionMap() {
 	common.OptionMap["TurnstileCheckEnabled"] = strconv.FormatBool(common.TurnstileCheckEnabled)
 	common.OptionMap["RegisterEnabled"] = strconv.FormatBool(common.RegisterEnabled)
 	common.OptionMap["RegistrationCodeRequired"] = strconv.FormatBool(common.RegistrationCodeRequired)
+	common.OptionMap["UserConcurrencyLimitEnabled"] = strconv.FormatBool(common.UserConcurrencyLimitEnabled)
+	common.OptionMap["UserConcurrencyLimitMax"] = strconv.Itoa(common.UserConcurrencyLimitMax)
+	common.OptionMap["UserConcurrencyLimitExemptions"] = common.UserConcurrencyLimitExemptions
+	common.OptionMap["UserDailyTokenLimitEnabled"] = strconv.FormatBool(common.UserDailyTokenLimitEnabled)
+	common.OptionMap["UserDailyTokenLimit"] = strconv.FormatInt(common.UserDailyTokenLimit, 10)
+	common.OptionMap["UserDailyTokenLimitExemptions"] = common.UserDailyTokenLimitExemptions
+	common.OptionMap["SiteDailyTokenLimitEnabled"] = strconv.FormatBool(common.SiteDailyTokenLimitEnabled)
+	common.OptionMap["SiteDailyTokenLimit"] = strconv.FormatInt(common.SiteDailyTokenLimit, 10)
 	common.OptionMap["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
 	common.OptionMap["LogConsumeEnabled"] = strconv.FormatBool(common.LogConsumeEnabled)
@@ -286,6 +294,27 @@ func validateOptionValue(key string, value string) error {
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}
+	if key == "UserConcurrencyLimitEnabled" && value == "true" && common.UserConcurrencyLimitMax <= 0 {
+		return common.NewMessage("User concurrency limit must be at least 1")
+	}
+	if key == "UserConcurrencyLimitMax" {
+		intValue, err := strconv.Atoi(value)
+		if err != nil || intValue < 1 || intValue > 1000 {
+			return common.NewMessage("User concurrency limit must be between 1 and 1000")
+		}
+	}
+	if key == "UserConcurrencyLimitExemptions" {
+		return common.ValidateUserConcurrencyLimitExemptions(value)
+	}
+	if key == "UserDailyTokenLimit" || key == "SiteDailyTokenLimit" {
+		intValue, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || intValue < 1 || intValue > 1000000000000 {
+			return common.NewMessage("Daily token limit must be between 1 and 1000000000000")
+		}
+	}
+	if key == "UserDailyTokenLimitExemptions" {
+		return common.ValidateUserConcurrencyLimitExemptions(value)
+	}
 	return nil
 }
 
@@ -438,6 +467,12 @@ func updateOptionMap(key string, value string) (err error) {
 			common.TurnstileCheckEnabled = boolValue
 		case "RegisterEnabled":
 			common.RegisterEnabled = boolValue
+		case "UserConcurrencyLimitEnabled":
+			common.UserConcurrencyLimitEnabled = boolValue
+		case "UserDailyTokenLimitEnabled":
+			common.UserDailyTokenLimitEnabled = boolValue
+		case "SiteDailyTokenLimitEnabled":
+			common.SiteDailyTokenLimitEnabled = boolValue
 		case "EmailDomainRestrictionEnabled":
 			common.EmailDomainRestrictionEnabled = boolValue
 		case "EmailAliasRestrictionEnabled":
@@ -513,6 +548,25 @@ func updateOptionMap(key string, value string) (err error) {
 		common.EmailDomainWhitelist = strings.Split(value, ",")
 	case "RegistrationCodeRequired":
 		common.RegistrationCodeRequired = value == "true"
+	case "UserConcurrencyLimitMax":
+		intValue, _ := strconv.Atoi(value)
+		common.UserConcurrencyLimitMax = intValue
+	case "UserConcurrencyLimitExemptions":
+		if err := common.SetUserConcurrencyLimitExemptions(value); err != nil {
+			return err
+		}
+		common.UserConcurrencyLimitExemptions = value
+	case "UserDailyTokenLimit":
+		intValue, _ := strconv.ParseInt(value, 10, 64)
+		common.UserDailyTokenLimit = intValue
+	case "UserDailyTokenLimitExemptions":
+		if err := common.SetUserDailyTokenLimitExemptions(value); err != nil {
+			return err
+		}
+		common.UserDailyTokenLimitExemptions = value
+	case "SiteDailyTokenLimit":
+		intValue, _ := strconv.ParseInt(value, 10, 64)
+		common.SiteDailyTokenLimit = intValue
 	case "SMTPServer":
 		common.SMTPServer = value
 	case "SMTPPort":

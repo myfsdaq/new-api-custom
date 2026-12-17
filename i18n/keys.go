@@ -19,8 +19,11 @@ const (
 	MsgAuthTokenGroupDeprecated   = "auth.token_group_deprecated"
 	MsgAuthChannelSelectForbidden = "auth.channel_select_forbidden"
 
-	MsgRateLimitReached      = "rate_limit.reached"
-	MsgRateLimitTotalReached = "rate_limit.total_reached"
+	MsgRateLimitReached            = "rate_limit.reached"
+	MsgRateLimitTotalReached       = "rate_limit.total_reached"
+	MsgUserConcurrencyLimitReached = "rate_limit.user_concurrency_reached"
+	MsgUserDailyTokenLimitReached  = "rate_limit.user_daily_tokens_reached"
+	MsgSiteDailyTokenLimitReached  = "rate_limit.site_daily_tokens_reached"
 
 	MsgDistributorInvalidRequest               = "distributor.invalid_request"
 	MsgDistributorInvalidChannelId             = "distributor.invalid_channel_id"

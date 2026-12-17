@@ -653,7 +653,7 @@ func TokenAuth() func(c *gin.Context) {
 		if err != nil {
 			return
 		}
-		c.Next()
+		UserConcurrencyLimit()(c)
 	}
 }
 

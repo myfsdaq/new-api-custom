@@ -22,6 +22,10 @@ import { Users, Loader2 } from 'lucide-react'
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  StaticDataTable,
+  type StaticDataTableColumn,
+} from '@/components/data-table'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -38,8 +42,11 @@ import {
 } from '@/features/dashboard/lib'
 import type {
   ProcessedUserChartData,
+  UserConsumptionStats,
   UserChartsFilters,
 } from '@/features/dashboard/types'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
@@ -73,7 +80,7 @@ interface UserChartsProps {
 }
 
 export function UserCharts(props: UserChartsProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { resolvedTheme } = useTheme()
   const [themeReady, setThemeReady] = useState(false)
   const themeManagerRef = useRef<
@@ -155,6 +162,54 @@ export function UserCharts(props: UserChartsProps) {
       ),
     [userData, isLoading, timeGranularity, t, topUserLimit]
   )
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const userStatColumns = useMemo<
+    StaticDataTableColumn<UserConsumptionStats>[]
+  >(
+    () => [
+      {
+        id: 'username',
+        header: t('Username'),
+        cell: (row) => row.username,
+      },
+      {
+        id: 'requests',
+        header: t('Requests'),
+        className: 'text-right',
+        cellClassName: 'text-right tabular-nums',
+        cell: (row) => formatNumber(row.requests, locale),
+      },
+      {
+        id: 'quota',
+        header: t('Quota'),
+        className: 'text-right',
+        cellClassName: 'text-right tabular-nums',
+        cell: (row) => formatQuota(row.quota),
+      },
+      {
+        id: 'prompt',
+        header: t('Prompt'),
+        className: 'text-right',
+        cellClassName: 'text-right tabular-nums',
+        cell: (row) => formatNumber(row.promptTokens, locale),
+      },
+      {
+        id: 'completion',
+        header: t('Completion'),
+        className: 'text-right',
+        cellClassName: 'text-right tabular-nums',
+        cell: (row) => formatNumber(row.completionTokens, locale),
+      },
+      {
+        id: 'total',
+        header: t('Total Tokens'),
+        className: 'text-right',
+        cellClassName: 'text-right font-medium tabular-nums',
+        cell: (row) => formatNumber(row.totalTokens, locale),
+      },
+    ],
+    [locale, t]
+  )
 
   return (
     <div className='space-y-3'>
@@ -221,6 +276,24 @@ export function UserCharts(props: UserChartsProps) {
         {isLoading && (
           <Loader2 className='text-muted-foreground size-4 animate-spin' />
         )}
+      </div>
+
+      <div className='overflow-hidden rounded-lg border'>
+        <div className='flex w-full items-center gap-2 border-b px-3 py-2 sm:px-5 sm:py-3'>
+          <IconBadge tone='info' size='sm'>
+            <Users />
+          </IconBadge>
+          <div className='text-sm font-semibold'>
+            {t('User Token Consumption')}
+          </div>
+        </div>
+        <StaticDataTable
+          data={chartData.userStats}
+          columns={userStatColumns}
+          getRowKey={(row) => row.username}
+          emptyContent={t('No data available')}
+          tableClassName='min-w-[760px]'
+        />
       </div>
 
       <div className='grid gap-3'>

@@ -244,6 +244,7 @@ import {
   ChannelConfiguration,
   ChannelConfigurationStatusIndicator,
 } from './channel-configuration'
+import { ChannelModelRatiosField } from './channel-model-ratios-field'
 import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
 import { ChannelProviderPicker } from './channel-provider-picker'
 import { ChannelRequestPluginsField } from './channel-request-plugins-field'
@@ -3385,6 +3386,17 @@ export function ChannelMutateDrawer({
                       copyChipOnClick
                     />
                   </FormControl>
+                  <FormField
+                    control={form.control}
+                    name='model_ratios'
+                    render={({ field }) => (
+                      <ChannelModelRatiosField
+                        models={currentModelsArray}
+                        value={field.value}
+                        onChange={field.onChange}
+                      />
+                    )}
+                  />
                   <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
                     <Route className='size-3.5 shrink-0' aria-hidden='true' />
                     {mappingCount > 0 && (

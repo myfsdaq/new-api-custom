@@ -71,6 +71,23 @@ func TestModelPriceHelperTieredUsesPreloadedRequestInput(t *testing.T) {
 	require.Equal(t, common.QuotaPerUnit, info.TieredBillingSnapshot.QuotaPerUnit)
 }
 
+func TestHandleGroupRatioAppliesChannelModelRatio(t *testing.T) {
+	settings := dto.ChannelSettings{ModelRatios: map[string]float64{
+		"deepseek-v4.1-flash-gl": 2.5,
+	}}
+	require.NoError(t, settings.ValidateModelRatios())
+	assert.Error(t, (dto.ChannelSettings{ModelRatios: map[string]float64{"model": -1}}).ValidateModelRatios())
+	info := &relaycommon.RelayInfo{UsingGroup: "default", UserGroup: "default"}
+	info.ChannelMeta = &relaycommon.ChannelMeta{ChannelSetting: settings}
+	info.BillingModelName = "deepseek-v4.1-flash-gl"
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	result := HandleGroupRatio(ctx, info)
+	assert.Equal(t, 2.5, result.GroupRatio)
+	info.BillingModelName = "other-model"
+	result = HandleGroupRatio(ctx, info)
+	assert.Equal(t, 1.0, result.GroupRatio)
+}
+
 func TestFixedPricePreConsumeAndRealtimeRejection(t *testing.T) {
 	saved := map[string]string{}
 	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {

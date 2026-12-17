@@ -407,6 +407,14 @@ export type SecuritySettings = {
   ModelRequestRateLimitSuccessCount: number
   ModelRequestRateLimitDurationMinutes: number
   ModelRequestRateLimitGroup: string
+  UserConcurrencyLimitEnabled: boolean
+  UserConcurrencyLimitMax: number
+  UserConcurrencyLimitExemptions: string
+  UserDailyTokenLimitEnabled: boolean
+  UserDailyTokenLimit: number
+  UserDailyTokenLimitExemptions: string
+  SiteDailyTokenLimitEnabled: boolean
+  SiteDailyTokenLimit: number
   'fetch_setting.enable_ssrf_protection': boolean
   'fetch_setting.allow_private_ip': boolean
   'fetch_setting.domain_filter_mode': boolean

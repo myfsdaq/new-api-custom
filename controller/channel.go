@@ -621,6 +621,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	}
 
 	setting := channel.GetSetting()
+	if err := setting.ValidateModelRatios(); err != nil {
+		return common.NewMessage("Invalid channel model ratios: {{error}}", map[string]any{"error": err.Error()})
+	}
 	if len(setting.RequestPlugins) > 0 {
 		saved := map[string]bool{}
 		for _, instance := range request_plugin_setting.GetInstances() {

@@ -78,6 +78,14 @@ const createRateLimitSchema = (t: (key: string) => string) =>
       .refine(isValidJSON, {
         message: t('Invalid JSON format or values out of allowed range'),
       }),
+    UserConcurrencyLimitEnabled: z.boolean(),
+    UserConcurrencyLimitMax: z.number().min(1).max(1000),
+    UserConcurrencyLimitExemptions: z.string().optional(),
+    UserDailyTokenLimitEnabled: z.boolean(),
+    UserDailyTokenLimit: z.number().min(1).max(1000000000000),
+    UserDailyTokenLimitExemptions: z.string().optional(),
+    SiteDailyTokenLimitEnabled: z.boolean(),
+    SiteDailyTokenLimit: z.number().min(1).max(1000000000000),
   })
 
 type RateLimitFormValues = z.infer<ReturnType<typeof createRateLimitSchema>>
@@ -146,6 +154,201 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             )}
           />
 
+          <FormField
+            control={form.control}
+            name='UserConcurrencyLimitEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>
+                    {t('Enable per-user concurrency limiting')}
+                  </FormLabel>
+                  <FormDescription>
+                    {t('Limit simultaneous in-flight requests for each UID')}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
+          />
+
+          <div className='grid gap-4 md:grid-cols-2'>
+            <FormField
+              control={form.control}
+              name='UserConcurrencyLimitMax'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Max concurrent requests per user')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={1}
+                      max={1000}
+                      step={1}
+                      {...field}
+                      onChange={(e) =>
+                        field.onChange(Number.parseInt(e.target.value) || 1)
+                      }
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Maximum in-flight requests allowed for each UID')}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='UserConcurrencyLimitExemptions'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Excluded user IDs')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder={t(
+                        'Comma-separated UIDs, for example: 1, 42'
+                      )}
+                      {...field}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('These UIDs bypass the concurrency limit')}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </div>
+
+          <FormField
+            control={form.control}
+            name='UserDailyTokenLimitEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>
+                    {t('Enable daily token limit per user')}
+                  </FormLabel>
+                  <FormDescription>
+                    {t("Limit each user's total tokens per day")}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
+          />
+
+          <div className='grid gap-4 md:grid-cols-2'>
+            <FormField
+              control={form.control}
+              name='UserDailyTokenLimit'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Daily token limit per user')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={1}
+                      max={1000000000000}
+                      step={1}
+                      {...field}
+                      onChange={(e) =>
+                        field.onChange(Number.parseInt(e.target.value) || 1)
+                      }
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Maximum prompt and completion tokens per UID each day')}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='UserDailyTokenLimitExemptions'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Daily token exempt user IDs')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder={t(
+                        'Comma-separated UIDs, for example: 1, 42'
+                      )}
+                      {...field}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('These UIDs bypass the daily token limit')}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </div>
+
+          <FormField
+            control={form.control}
+            name='SiteDailyTokenLimitEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>
+                    {t('Enable site-wide daily token limit')}
+                  </FormLabel>
+                  <FormDescription>
+                    {t('Limit total tokens used across the site each day')}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='SiteDailyTokenLimit'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Site-wide daily token limit')}</FormLabel>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={1}
+                    max={1000000000000}
+                    step={1}
+                    {...field}
+                    onChange={(e) =>
+                      field.onChange(Number.parseInt(e.target.value) || 1)
+                    }
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t('Maximum tokens used by all users each day')}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
           <div className='grid gap-4 md:grid-cols-3'>
             <FormField
               control={form.control}
@@ -161,7 +364,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                         step={1}
                         {...field}
                         onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 0)
+                          field.onChange(Number.parseInt(e.target.value) || 0)
                         }
                       />
                       <span className='text-muted-foreground text-sm'>
@@ -192,7 +395,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                         step={1}
                         {...field}
                         onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 0)
+                          field.onChange(Number.parseInt(e.target.value) || 0)
                         }
                       />
                       <span className='text-muted-foreground text-sm'>
@@ -223,7 +426,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                         step={1}
                         {...field}
                         onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 1)
+                          field.onChange(Number.parseInt(e.target.value) || 1)
                         }
                       />
                       <span className='text-muted-foreground text-sm'>

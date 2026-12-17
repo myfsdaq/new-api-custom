@@ -25,6 +25,9 @@ type QuotaData struct {
 	Quota               int    `json:"quota" gorm:"default:0"`
 	CacheReadTokens     int64  `json:"cache_read_tokens" gorm:"default:0"`
 	CacheCreationTokens int64  `json:"cache_creation_tokens" gorm:"default:0"`
+	PromptTokens        int64  `json:"prompt_tokens" gorm:"-"`
+	CompletionTokens    int64  `json:"completion_tokens" gorm:"-"`
+	TotalTokens         int64  `json:"total_tokens" gorm:"-"`
 }
 
 type QuotaDataLogParams struct {
@@ -177,7 +180,46 @@ func GetQuotaDataGroupByUser(startTime int64, endTime int64) (quotaData []*Quota
 		Where("created_at >= ? and created_at <= ?", startTime, endTime).
 		Group("username, created_at").
 		Find(&quotaDatas).Error
-	return quotaDatas, err
+	if err != nil {
+		return quotaDatas, err
+	}
+
+	var tokenStats []struct {
+		Username         string
+		CreatedAt        int64
+		PromptTokens     int64
+		CompletionTokens int64
+	}
+	err = LOG_DB.Table("logs").
+		Select("username, created_at - (created_at % 3600) as created_at, COALESCE(sum(prompt_tokens), 0) as prompt_tokens, COALESCE(sum(completion_tokens), 0) as completion_tokens").
+		Where("type = ? and created_at >= ? and created_at <= ?", LogTypeConsume, startTime, endTime).
+		Group("username, created_at - (created_at % 3600)").
+		Find(&tokenStats).Error
+	if err != nil {
+		return quotaDatas, err
+	}
+
+	type userHour struct {
+		username  string
+		createdAt int64
+	}
+	rowsByUserHour := make(map[userHour]*QuotaData, len(quotaDatas)+len(tokenStats))
+	for _, row := range quotaDatas {
+		rowsByUserHour[userHour{username: row.Username, createdAt: row.CreatedAt}] = row
+	}
+	for _, stat := range tokenStats {
+		key := userHour{username: stat.Username, createdAt: stat.CreatedAt}
+		row, ok := rowsByUserHour[key]
+		if !ok {
+			row = &QuotaData{Username: stat.Username, CreatedAt: stat.CreatedAt}
+			quotaDatas = append(quotaDatas, row)
+			rowsByUserHour[key] = row
+		}
+		row.PromptTokens = stat.PromptTokens
+		row.CompletionTokens = stat.CompletionTokens
+		row.TotalTokens = stat.PromptTokens + stat.CompletionTokens
+	}
+	return quotaDatas, nil
 }
 
 func GetAllQuotaDates(startTime int64, endTime int64, username string) (quotaData []*QuotaData, err error) {

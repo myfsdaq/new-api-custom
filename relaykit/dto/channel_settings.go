@@ -3,6 +3,7 @@ package dto
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -36,6 +37,8 @@ type ChannelSettings struct {
 	// TLSInsecureSkipVerify accepts upstream certificates that fail
 	// verification, such as self-signed ones, for this channel only.
 	TLSInsecureSkipVerify bool `json:"tls_insecure_skip_verify,omitempty"`
+	// ModelRatios maps a model name to a channel-specific billing multiplier.
+	ModelRatios map[string]float64 `json:"model_ratios,omitempty"`
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
@@ -71,6 +74,30 @@ const (
 	HTTPProtocolHTTP1        = "http1"
 	MaxHTTP2ConnectionShards = 8
 )
+
+// ModelRatio returns the channel-specific multiplier for one model. A missing
+// or invalid entry leaves the global billing configuration unchanged.
+func (s ChannelSettings) ModelRatio(modelName string) float64 {
+	if ratio, ok := s.ModelRatios[modelName]; ok && ratio > 0 && !math.IsNaN(ratio) && !math.IsInf(ratio, 0) {
+		return ratio
+	}
+	return 1
+}
+
+func (s ChannelSettings) ValidateModelRatios() error {
+	if len(s.ModelRatios) > 500 {
+		return fmt.Errorf("too many model ratios")
+	}
+	for modelName, ratio := range s.ModelRatios {
+		if modelName == "" {
+			return fmt.Errorf("model name cannot be empty")
+		}
+		if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio <= 0 || ratio > 1000 {
+			return fmt.Errorf("model %s ratio must be between 0 and 1000", modelName)
+		}
+	}
+	return nil
+}
 
 // ValidateHTTPTransport validates save-time HTTP transport channel settings.
 func (s *ChannelSettings) ValidateHTTPTransport() error {

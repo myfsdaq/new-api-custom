@@ -75,6 +75,16 @@ var TelegramOAuthEnabled = false
 var TurnstileCheckEnabled = false
 var RegisterEnabled = true
 var RegistrationCodeRequired = false
+var UserConcurrencyLimitEnabled = false
+var UserConcurrencyLimitMax = 10
+var UserConcurrencyLimitExemptions = ""
+var UserConcurrencyExemptUIDs sync.Map
+var UserDailyTokenLimitEnabled = false
+var UserDailyTokenLimit int64 = 1000000
+var UserDailyTokenLimitExemptions = ""
+var UserDailyTokenExemptUIDs sync.Map
+var SiteDailyTokenLimitEnabled = false
+var SiteDailyTokenLimit int64 = 10000000
 
 var EmailDomainRestrictionEnabled = false // 是否启用邮箱域名限制
 var EmailAliasRestrictionEnabled = false  // 是否启用邮箱别名限制
