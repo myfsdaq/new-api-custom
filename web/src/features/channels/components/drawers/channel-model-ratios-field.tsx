@@ -48,7 +48,7 @@ export function ChannelModelRatiosField(props: ChannelModelRatiosFieldProps) {
               type='number'
               min={0.000001}
               max={1000}
-              step={0.1}
+              step='any'
               value={ratios[model] ?? 1}
               onChange={(event) => {
                 const parsed = Number.parseFloat(event.target.value)
