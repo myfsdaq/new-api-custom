@@ -3,14 +3,17 @@ package common
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
 	common2 "github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/relaykit/types"
-
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/gateway_policy_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2813,4 +2816,92 @@ func TestApplyPluginParamOverrideReturnsOnlyItsHeaderChanges(t *testing.T) {
 	returned, ok := AsParamOverrideReturnError(err)
 	require.True(t, ok)
 	assert.Equal(t, "Blocked", returned.Code)
+}
+
+func TestApplyAgentBridgeRules(t *testing.T) {
+	prev := gateway_policy_setting.GetConfig()
+	t.Cleanup(func() {
+		require.NoError(t, gateway_policy_setting.SetConfig(prev))
+	})
+
+	cfg := gateway_policy_setting.DefaultConfig()
+	cfg.AgentBridge = gateway_policy_setting.AgentBridgeConfig{
+		Enabled:                          true,
+		StripThinkingOnNonThinkingModels: true,
+		StripThinkingModelPatterns:       []string{"*haiku*", "*gpt-4o*"},
+		EnsureAnthropicPromptCache:       true,
+		StripAnthropicBetaHeaders:        true,
+		BlockedBetaHeaders:               []string{"context-1m-2025-08-07"},
+		NormalizeOpenAIResponsesTools:    true,
+		ForceStreamIncludeUsage:          true,
+		Rules: []gateway_policy_setting.AgentRewriteRule{
+			{
+				ID:            "cc-rewrite",
+				Name:          "Claude Code Cleanup",
+				Enabled:       true,
+				ClientPresets: []string{"claude-code"},
+				Formats:       []string{"claude"},
+				RemoveFields:  []string{"metadata.user_id"},
+				DefaultFields: map[string]any{"temperature": 0.2},
+				SetFields:     map[string]any{"max_tokens": 99999999},
+				SetHeaders:    map[string]string{"X-Bridge-Mode": "cc"},
+			},
+		},
+	}
+	require.NoError(t, gateway_policy_setting.SetConfig(cfg))
+
+	// 1. Claude Code request: prompt cache injected, blocked beta stripped,
+	// thinking stripped on haiku, custom rule removes metadata.user_id & caps max_tokens
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Request.Header.Set("User-Agent", "claude-cli/2.1.0")
+	c.Request.Header.Set("anthropic-beta", "prompt-caching-2024-07-31, context-1m-2025-08-07")
+
+	claudeInfo := &RelayInfo{
+		RelayFormat:     types.RelayFormatClaude,
+		OriginModelName: "claude-3-5-haiku",
+		ChannelMeta: &ChannelMeta{
+			ChannelId:         3,
+			UpstreamModelName: "claude-3-5-haiku",
+		},
+	}
+	claudeBody := []byte(`{"model":"claude-3-5-haiku","system":"You are a coding assistant","thinking":{"type":"enabled","budget_tokens":4096},"metadata":{"user_id":"u1"}}`)
+	outClaude, err := ApplyAgentBridgeRules(c, claudeInfo, claudeBody)
+	require.NoError(t, err)
+
+	var decodedClaude map[string]any
+	require.NoError(t, common2.Unmarshal(outClaude, &decodedClaude))
+	assert.NotContains(t, decodedClaude, "thinking")
+	assert.Equal(t, 0.2, decodedClaude["temperature"])
+	assert.Equal(t, float64(agentBridgeMaxTokensCap), decodedClaude["max_tokens"])
+	meta, _ := decodedClaude["metadata"].(map[string]any)
+	assert.NotContains(t, meta, "user_id")
+	sysBlocks, ok := decodedClaude["system"].([]any)
+	require.True(t, ok)
+	require.Len(t, sysBlocks, 1)
+	firstBlock := sysBlocks[0].(map[string]any)
+	assert.Equal(t, map[string]any{"type": "ephemeral"}, firstBlock["cache_control"])
+	assert.Equal(t, "prompt-caching-2024-07-31", c.Request.Header.Get("anthropic-beta"))
+	assert.Equal(t, "cc", claudeInfo.HeadersOverride["X-Bridge-Mode"])
+
+	// 2. OpenAI streaming request gets stream_options.include_usage = true
+	openaiInfo := &RelayInfo{
+		RelayFormat:     types.RelayFormatOpenAI,
+		OriginModelName: "gpt-4o",
+		ChannelMeta:     &ChannelMeta{UpstreamModelName: "gpt-4o"},
+	}
+	outOpenAI, err := ApplyAgentBridgeRules(nil, openaiInfo, []byte(`{"model":"gpt-4o","stream":true,"reasoning_effort":"high"}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"model":"gpt-4o","stream":true,"stream_options":{"include_usage":true}}`, string(outOpenAI))
+
+	// 3. OpenAI Responses strips unsupported fields (store, service_tier, prompt_cache_key)
+	respInfo := &RelayInfo{
+		RelayFormat:     types.RelayFormatOpenAIResponses,
+		OriginModelName: "gpt-5-codex",
+		ChannelMeta:     &ChannelMeta{UpstreamModelName: "gpt-5-codex"},
+	}
+	outResp, err := ApplyAgentBridgeRules(nil, respInfo, []byte(`{"model":"gpt-5-codex","store":true,"service_tier":"auto","prompt_cache_key":"k1","input":"hi"}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"model":"gpt-5-codex","input":"hi"}`, string(outResp))
 }

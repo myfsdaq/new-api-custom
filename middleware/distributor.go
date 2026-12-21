@@ -44,6 +44,13 @@ func Distribute() func(c *gin.Context) {
 			Kind:        taskdto.FilterRequestPath,
 			RequestPath: c.Request.URL.Path,
 		})
+		if c.Request != nil {
+			constraints.AddFilter(taskdto.ChannelFilter{
+				Kind:           taskdto.FilterClientRestriction,
+				UserID:         c.GetInt("id"),
+				RequestHeaders: c.Request.Header,
+			})
+		}
 		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {
@@ -134,6 +141,7 @@ func Distribute() func(c *gin.Context) {
 		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
+			service.RecordChannelSuccess(channel.Id)
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}

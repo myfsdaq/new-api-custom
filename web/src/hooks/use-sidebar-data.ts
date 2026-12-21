@@ -31,7 +31,9 @@ import {
   Radio,
   ServerCog,
   Settings,
+  ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Ticket,
   User,
   Users,
@@ -147,6 +149,16 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Users'),
             url: '/users',
             icon: Users,
+          },
+          {
+            title: t('Risk Control'),
+            url: '/risk-control',
+            icon: ShieldAlert,
+          },
+          {
+            title: t('Gateway Policies'),
+            url: '/gateway-policies',
+            icon: SlidersHorizontal,
           },
           {
             title: t('Redemption Codes'),

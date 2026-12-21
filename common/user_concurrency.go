@@ -34,6 +34,19 @@ func ValidateUserConcurrencyLimitExemptions(value string) error {
 	return err
 }
 
+// ParseUserIDSet parses comma/whitespace-separated positive integer user IDs into a set.
+func ParseUserIDSet(value string) (map[int]bool, error) {
+	ids, err := parseUserConcurrencyExemptions(value)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set, nil
+}
+
 func SetUserConcurrencyLimitExemptions(value string) error {
 	ids, err := parseUserConcurrencyExemptions(value)
 	if err != nil {

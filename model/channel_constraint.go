@@ -2,17 +2,74 @@ package model
 
 import (
 	"slices"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/setting/gateway_policy_setting"
 )
+
+var channelCooldownChecker atomic.Pointer[func(channelID int) (bool, int64)]
+
+// RegisterChannelCooldownChecker lets the service layer supply cooldown checks
+// without introducing a model -> service import cycle.
+func RegisterChannelCooldownChecker(fn func(channelID int) (bool, int64)) {
+	if fn == nil {
+		channelCooldownChecker.Store(nil)
+		return
+	}
+	channelCooldownChecker.Store(&fn)
+}
+
+func checkChannelCooldown(channelID int) (bool, int64) {
+	if fn := channelCooldownChecker.Load(); fn != nil && *fn != nil {
+		return (*fn)(channelID)
+	}
+	return false, 0
+}
+
+// IsChannelCoolingDown reports whether channelID is currently in temporary cooldown.
+func IsChannelCoolingDown(channelID int) bool {
+	cooling, _ := checkChannelCooldown(channelID)
+	return cooling
+}
+
+func filterChannelIDsByCooldown(ids []int) []int {
+	if len(ids) == 0 {
+		return ids
+	}
+	healthy := make([]int, 0, len(ids))
+	earliestUntil := int64(1<<62 - 1)
+	var earliestIDs []int
+	for _, id := range ids {
+		cooling, until := checkChannelCooldown(id)
+		if !cooling {
+			healthy = append(healthy, id)
+			continue
+		}
+		if until < earliestUntil {
+			earliestUntil = until
+			earliestIDs = []int{id}
+		} else if until == earliestUntil {
+			earliestIDs = append(earliestIDs, id)
+		}
+	}
+	if len(healthy) > 0 {
+		return healthy
+	}
+	if gateway_policy_setting.GetConfig().ChannelCooldown.FallbackWhenAllCooling && len(earliestIDs) > 0 {
+		return earliestIDs
+	}
+	return nil
+}
 
 var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterRequestPath,
 	dto.FilterTaskPluginEndpoint,
 	dto.FilterTaskPluginIdentity,
 	dto.FilterResponsesWebSocket,
+	dto.FilterClientRestriction,
 }
 
 // ChannelSatisfiesFilters reports whether ch passes every filter.
@@ -143,6 +200,8 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		default:
 			return false
 		}
+	case dto.FilterClientRestriction:
+		return gateway_policy_setting.ChannelAllowsClient(ch.Id, filter.UserID, filter.RequestHeaders)
 	default:
 		return true
 	}

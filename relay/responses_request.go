@@ -85,6 +85,10 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 			return nil, nil, nil, newAPIErrorFromParamOverride(err)
 		}
 	}
+	jsonData, err = relaycommon.ApplyAgentBridgeRules(c, info, jsonData)
+	if err != nil {
+		return nil, nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
 	if finalizer, ok := adaptor.(relaychannel.ResponsesRequestFinalizer); ok {
 		jsonData, err = finalizer.FinalizeResponsesRequest(info, jsonData)
 		if err != nil {

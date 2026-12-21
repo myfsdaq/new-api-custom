@@ -1,0 +1,313 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/risk_control_setting"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func withRiskConfig(t *testing.T, cfg risk_control_setting.Config) {
+	t.Helper()
+	prev := risk_control_setting.GetConfig()
+	require.NoError(t, risk_control_setting.SetConfig(cfg))
+	t.Cleanup(func() {
+		require.NoError(t, risk_control_setting.SetConfig(prev))
+	})
+}
+
+func hasTriggerRule(triggers []RiskTrigger, rule string) bool {
+	for _, tr := range triggers {
+		if tr.Rule == rule {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRiskControlProbingAndDistributionDetectors(t *testing.T) {
+	cfg := risk_control_setting.DefaultConfig()
+	cfg.Rules.ModelsProbe.MinCount = 5
+	cfg.Rules.ModelSweep.MinDistinctModels = 4
+	cfg.Rules.ModelSweep.MaxAvgTokens = 100
+	cfg.Rules.TinyProbeRatio.MinRequests = 5
+	cfg.Rules.TinyProbeRatio.MaxTokensPerReq = 60
+	cfg.Rules.TinyProbeRatio.MinRatioPercent = 80
+	cfg.Rules.ErrorBurst.MinErrors = 5
+	cfg.Rules.ErrorBurst.MinErrorRatePercent = 60
+	cfg.Rules.MultiIP.MinDistinctIPs = 4
+	cfg.Rules.MultiUA.MinDistinctUAs = 3
+	cfg.Rules.RelayProxy.MinRequests = 6
+	cfg.Rules.RelayProxy.MinDistinctModels = 3
+	cfg.Rules.SustainedRelay.MinActiveHours = 4
+	cfg.Rules.SustainedRelay.MinRequests = 6
+	cfg.Rules.SustainedRelay.MinDistinctModels = 3
+	cfg.Rules.PolicyViolationBurst.MinViolations = 3
+	cfg.Rules.SameIPMultiAccount.MinDistinctUsers = 3
+	withRiskConfig(t, cfg)
+
+	baseTime := time.Unix(1_760_000_000, 0)
+	engine := newRiskControlEngine()
+	engine.nowFn = func() time.Time { return baseTime }
+
+	// User 101: Liveness probe (/v1/models burst + model sweep + tiny probes)
+	for i := range 6 {
+		allowed, block := engine.checkAndObserveRequest(101, "prober", common.RoleCommonUser, 11, "probe-key", "10.0.0.1", "curl/8.5.0", "/v1/models")
+		require.True(t, allowed)
+		require.Nil(t, block)
+		engine.observeLog(model.RiskLogObservation{
+			UserId:           101,
+			Username:         "prober",
+			UserRole:         common.RoleCommonUser,
+			TokenId:          11,
+			TokenName:        "probe-key",
+			ModelName:        fmt.Sprintf("model-%d", i),
+			PromptTokens:     10,
+			CompletionTokens: 5,
+			ClientIP:         "10.0.0.1",
+			UserAgent:        "curl/8.5.0",
+			Timestamp:        baseTime.Unix() + int64(i),
+		})
+	}
+
+	// User 102: Multi-IP & Multi-UA distribution on a single token
+	uas := []string{"CherryStudio/1.2", "OpenAI/Python 1.60", "SillyTavern/1.12", "Claude-Code/2.1"}
+	for i := range 4 {
+		ip := fmt.Sprintf("198.51.100.%d", i+1)
+		allowed, _ := engine.checkAndObserveRequest(102, "sharer", common.RoleCommonUser, 12, "shared-key", ip, uas[i], "/v1/chat/completions")
+		require.True(t, allowed)
+	}
+
+	// User 103: Single-IP upstream relay reseller (relay UA + sustained multi-hour + multi-model)
+	for i := range 6 {
+		ts := baseTime.Unix() - int64(i)*3600
+		engine.observeLog(model.RiskLogObservation{
+			UserId:           103,
+			Username:         "reseller",
+			UserRole:         common.RoleCommonUser,
+			TokenId:          13,
+			TokenName:        "relay-key",
+			ModelName:        fmt.Sprintf("claude-sonnet-%d", i%4),
+			PromptTokens:     1200,
+			CompletionTokens: 400,
+			ClientIP:         "203.0.113.9",
+			UserAgent:        "new-api/1.0 (Go-http-client/2.0)",
+			Timestamp:        ts,
+		})
+	}
+
+	// User 104: Error burst + repeated moderation/client violations
+	for range 5 {
+		engine.observeLog(model.RiskLogObservation{
+			UserId:    104,
+			Username:  "abuser",
+			UserRole:  common.RoleCommonUser,
+			TokenId:   14,
+			TokenName: "abuse-key",
+			ModelName: "gpt-4o",
+			IsError:   true,
+			ClientIP:  "192.0.2.50",
+			Timestamp: baseTime.Unix(),
+		})
+	}
+	for range 3 {
+		engine.recordViolation(104, "abuser", common.RoleCommonUser, 14, "abuse-key", "192.0.2.50", "SillyTavern/1.12", "moderation.flagged", "tavern")
+	}
+
+	// Users 201, 202, 203: Same-IP multi-account cluster
+	for i, uid := range []int{201, 202, 203} {
+		engine.checkAndObserveRequest(uid, fmt.Sprintf("farm-%d", i+1), common.RoleCommonUser, 20+i, "k", "203.0.113.77", "Mozilla/5.0", "/v1/chat/completions")
+	}
+
+	// User 301: Legitimate coding user with single curl request (must not false-positive)
+	engine.checkAndObserveRequest(301, "legit-dev", common.RoleCommonUser, 31, "dev-key", "192.0.2.10", "curl/8.5.0", "/v1/chat/completions")
+	engine.observeLog(model.RiskLogObservation{
+		UserId:           301,
+		Username:         "legit-dev",
+		UserRole:         common.RoleCommonUser,
+		TokenId:          31,
+		TokenName:        "dev-key",
+		ModelName:        "claude-sonnet-4",
+		PromptTokens:     2500,
+		CompletionTokens: 900,
+		ClientIP:         "192.0.2.10",
+		UserAgent:        "curl/8.5.0",
+		Timestamp:        baseTime.Unix(),
+	})
+
+	overview, err := engine.buildOverview(context.Background(), RiskOverviewQuery{Hours: 24})
+	require.NoError(t, err)
+	require.NotNil(t, overview)
+
+	usersByID := make(map[int]RiskUserItem, len(overview.Users))
+	for _, u := range overview.Users {
+		usersByID[u.UserID] = u
+	}
+
+	// Verify prober
+	prober, ok := usersByID[101]
+	require.True(t, ok, "prober should be flagged")
+	assert.True(t, hasTriggerRule(prober.Triggers, risk_control_setting.RuleModelsProbe))
+	assert.True(t, hasTriggerRule(prober.Triggers, risk_control_setting.RuleModelSweep))
+	assert.True(t, hasTriggerRule(prober.Triggers, risk_control_setting.RuleTinyProbeRatio))
+	assert.Equal(t, "high", prober.Level)
+
+	// Verify distributor
+	sharer, ok := usersByID[102]
+	require.True(t, ok, "sharer should be flagged")
+	assert.True(t, hasTriggerRule(sharer.Triggers, risk_control_setting.RuleMultiIP))
+	assert.True(t, hasTriggerRule(sharer.Triggers, risk_control_setting.RuleMultiUA))
+	assert.Equal(t, 4, sharer.Stats.DistinctIPs)
+	assert.Equal(t, 4, sharer.Stats.DistinctUAs)
+
+	// Verify single-IP relay reseller
+	reseller, ok := usersByID[103]
+	require.True(t, ok, "reseller should be flagged")
+	assert.True(t, hasTriggerRule(reseller.Triggers, risk_control_setting.RuleRelayProxy))
+	assert.True(t, hasTriggerRule(reseller.Triggers, risk_control_setting.RuleSustainedRelay))
+	assert.Contains(t, reseller.Categories, risk_control_setting.CategoryRelay)
+
+	// Verify violation & error abuser
+	abuser, ok := usersByID[104]
+	require.True(t, ok, "abuser should be flagged")
+	assert.True(t, hasTriggerRule(abuser.Triggers, risk_control_setting.RuleErrorBurst))
+	assert.True(t, hasTriggerRule(abuser.Triggers, risk_control_setting.RulePolicyViolationBurst))
+
+	// Verify same-IP cluster
+	require.Len(t, overview.IPClusters, 1)
+	assert.Equal(t, "203.0.113.77", overview.IPClusters[0].IP)
+	assert.Equal(t, 3, overview.IPClusters[0].DistinctUsers)
+	assert.Contains(t, usersByID, 201)
+	assert.True(t, hasTriggerRule(usersByID[201].Triggers, risk_control_setting.RuleSameIPMultiAccount))
+
+	// Verify legitimate user is not flagged
+	assert.NotContains(t, usersByID, 301)
+
+	// Verify filter queries work
+	probeOnly, err := engine.buildOverview(context.Background(), RiskOverviewQuery{Hours: 24, Category: risk_control_setting.CategoryProbe})
+	require.NoError(t, err)
+	for _, u := range probeOnly.Users {
+		assert.Contains(t, u.Categories, risk_control_setting.CategoryProbe)
+	}
+}
+
+func TestRiskControlAutoEnforcementExemptionAndAdminImmunity(t *testing.T) {
+	cfg := risk_control_setting.DefaultConfig()
+	cfg.TempBlockMinutes = 10
+	cfg.ExemptUserIDs = "999"
+	cfg.Rules.ModelsProbe.MinCount = 3
+	cfg.Rules.ModelsProbe.Action = risk_control_setting.ActionTempBlock
+	cfg.Rules.MultiIP.MinDistinctIPs = 2
+	cfg.Rules.MultiIP.Action = risk_control_setting.ActionDisableToken
+	cfg.Rules.PolicyViolationBurst.MinViolations = 2
+	cfg.Rules.PolicyViolationBurst.Action = risk_control_setting.ActionDisableUser
+	withRiskConfig(t, cfg)
+
+	now := time.Unix(1_760_100_000, 0)
+	engine := newRiskControlEngine()
+	engine.nowFn = func() time.Time { return now }
+
+	disabledUsers := []int{}
+	disabledTokens := []int{}
+	engine.disableUserFn = func(userID int) error {
+		disabledUsers = append(disabledUsers, userID)
+		return nil
+	}
+	engine.disableTokenFn = func(tokenID int) error {
+		disabledTokens = append(disabledTokens, tokenID)
+		return nil
+	}
+
+	// 1. Exempt user is never blocked or flagged
+	for range 5 {
+		allowed, block := engine.checkAndObserveRequest(999, "vip", common.RoleCommonUser, 91, "vip-key", "10.0.0.9", "curl/8.0", "/v1/models")
+		assert.True(t, allowed)
+		assert.Nil(t, block)
+	}
+
+	// 2. Admin user is never auto-blocked even when exceeding threshold
+	for range 4 {
+		allowed, block := engine.checkAndObserveRequest(1, "admin", common.RoleAdminUser, 1, "admin-key", "10.0.0.1", "curl/8.0", "/v1/models")
+		assert.True(t, allowed)
+		assert.Nil(t, block)
+	}
+
+	// 3. Regular user hitting /v1/models threshold gets auto temp-blocked
+	allowed1, _ := engine.checkAndObserveRequest(50, "bob", common.RoleCommonUser, 501, "bob-key", "10.0.0.5", "curl/8.0", "/v1/models")
+	allowed2, _ := engine.checkAndObserveRequest(50, "bob", common.RoleCommonUser, 501, "bob-key", "10.0.0.5", "curl/8.0", "/v1/models")
+	allowed3, block3 := engine.checkAndObserveRequest(50, "bob", common.RoleCommonUser, 501, "bob-key", "10.0.0.5", "curl/8.0", "/v1/models")
+	assert.True(t, allowed1)
+	assert.True(t, allowed2)
+	assert.False(t, allowed3)
+	require.NotNil(t, block3)
+	assert.Equal(t, risk_control_setting.RuleModelsProbe, block3.Rule)
+
+	// Subsequent chat request stays blocked until expiry or manual unblock
+	allowed4, _ := engine.checkAndObserveRequest(50, "bob", common.RoleCommonUser, 501, "bob-key", "10.0.0.5", "Mozilla/5.0", "/v1/chat/completions")
+	assert.False(t, allowed4)
+
+	// Manual unblock restores access immediately
+	require.NoError(t, engine.executeAdminAction(nil, common.RoleAdminUser, RiskActionRequest{
+		Action: "unblock_user",
+		UserID: 50,
+	}))
+	allowed5, _ := engine.checkAndObserveRequest(50, "bob", common.RoleCommonUser, 501, "bob-key", "10.0.0.5", "Mozilla/5.0", "/v1/chat/completions")
+	assert.True(t, allowed5)
+
+	// 4. Token multi-IP auto-disables token (and blocks offending request immediately)
+	allowedT1, _ := engine.checkAndObserveRequest(51, "alice", common.RoleCommonUser, 510, "alice-key", "198.51.100.1", "Mozilla/5.0", "/v1/chat/completions")
+	allowedT2, _ := engine.checkAndObserveRequest(51, "alice", common.RoleCommonUser, 510, "alice-key", "198.51.100.2", "Mozilla/5.0", "/v1/chat/completions")
+	assert.True(t, allowedT1)
+	assert.False(t, allowedT2)
+	assert.Equal(t, []int{510}, disabledTokens)
+
+	// 5. Policy violation burst auto-disables user once (respecting cooldown)
+	engine.recordViolation(52, "mallory", common.RoleCommonUser, 520, "m-key", "198.51.100.9", "SillyTavern", "moderation.flagged", "tavern")
+	engine.recordViolation(52, "mallory", common.RoleCommonUser, 520, "m-key", "198.51.100.9", "SillyTavern", "moderation.flagged", "tavern")
+	engine.recordViolation(52, "mallory", common.RoleCommonUser, 520, "m-key", "198.51.100.9", "SillyTavern", "moderation.flagged", "tavern")
+	assert.Equal(t, []int{52}, disabledUsers)
+
+	// 6. Dismiss clears flagged entity until new activity arrives
+	require.NoError(t, engine.executeAdminAction(nil, common.RoleAdminUser, RiskActionRequest{
+		Action: "dismiss",
+		UserID: 52,
+	}))
+	overview, err := engine.buildOverview(context.Background(), RiskOverviewQuery{Hours: 24})
+	require.NoError(t, err)
+	for _, u := range overview.Users {
+		assert.NotEqual(t, 52, u.UserID)
+	}
+}
+
+func TestRiskControlConfigValidation(t *testing.T) {
+	cfg := risk_control_setting.DefaultConfig()
+	normalized, exempt, err := risk_control_setting.NormalizeAndValidate(cfg)
+	require.NoError(t, err)
+	assert.Empty(t, exempt)
+	assert.True(t, normalized.Enabled)
+
+	badWindow := cfg
+	badWindow.WindowMinutes = 0
+	_, _, err = risk_control_setting.NormalizeAndValidate(badWindow)
+	assert.Error(t, err)
+
+	badAction := cfg
+	badAction.Rules.SameIPMultiAccount.Action = risk_control_setting.ActionDisableToken
+	_, _, err = risk_control_setting.NormalizeAndValidate(badAction)
+	assert.Error(t, err)
+
+	badUIDs := cfg
+	badUIDs.ExemptUserIDs = "12,abc"
+	_, _, err = risk_control_setting.NormalizeAndValidate(badUIDs)
+	assert.Error(t, err)
+
+	appended, err := risk_control_setting.AppendExemptUserID("10, 2", 5)
+	require.NoError(t, err)
+	assert.Equal(t, "2,5,10", appended)
+}

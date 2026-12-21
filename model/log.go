@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,6 +15,44 @@ import (
 
 	"gorm.io/gorm"
 )
+
+// RiskLogObservation carries lightweight telemetry from consume/error log
+// writes to the risk control service without creating a model -> service cycle.
+type RiskLogObservation struct {
+	UserId           int
+	Username         string
+	UserRole         int
+	TokenId          int
+	TokenName        string
+	ModelName        string
+	Group            string
+	Quota            int
+	PromptTokens     int
+	CompletionTokens int
+	IsError          bool
+	ClientIP         string
+	UserAgent        string
+	Content          string
+	Other            string
+	Timestamp        int64
+}
+
+var riskLogObserver atomic.Pointer[func(RiskLogObservation)]
+
+// RegisterRiskLogObserver registers the callback invoked on consume/error logs.
+func RegisterRiskLogObserver(fn func(RiskLogObservation)) {
+	if fn == nil {
+		riskLogObserver.Store(nil)
+		return
+	}
+	riskLogObserver.Store(&fn)
+}
+
+func emitRiskLogObservation(obs RiskLogObservation) {
+	if fn := riskLogObserver.Load(); fn != nil && *fn != nil {
+		(*fn)(obs)
+	}
+}
 
 func applyExplicitLogTextFilter(tx *gorm.DB, column string, value string) (*gorm.DB, error) {
 	if value == "" {
@@ -290,10 +329,35 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 			needRecordIp = true
 		}
 	}
+	createdAt := common.GetTimestamp()
+	clientIP := ""
+	userAgent := ""
+	userRole := 0
+	if c != nil {
+		userRole = c.GetInt("role")
+		if c.Request != nil {
+			clientIP = c.ClientIP()
+			userAgent = c.Request.UserAgent()
+		}
+	}
+	emitRiskLogObservation(RiskLogObservation{
+		UserId:    userId,
+		Username:  username,
+		UserRole:  userRole,
+		TokenId:   tokenId,
+		TokenName: tokenName,
+		ModelName: modelName,
+		IsError:   true,
+		ClientIP:  clientIP,
+		UserAgent: userAgent,
+		Content:   content,
+		Other:     otherStr,
+		Timestamp: createdAt,
+	})
 	log := &Log{
 		UserId:           userId,
 		Username:         username,
-		CreatedAt:        common.GetTimestamp(),
+		CreatedAt:        createdAt,
 		Type:             LogTypeError,
 		Content:          content,
 		PromptTokens:     0,
@@ -308,7 +372,7 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		Group:            group,
 		Ip: func() string {
 			if needRecordIp {
-				return c.ClientIP()
+				return clientIP
 			}
 			return ""
 		}(),
@@ -342,6 +406,35 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	// not consume logs are kept.
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	recordDailyTokenUsage(userId, params.PromptTokens, params.CompletionTokens)
+	obsCreatedAt := common.GetTimestamp()
+	obsUsername := ""
+	obsRole := 0
+	obsIP := ""
+	obsUA := ""
+	if c != nil {
+		obsUsername = c.GetString("username")
+		obsRole = c.GetInt("role")
+		if c.Request != nil {
+			obsIP = c.ClientIP()
+			obsUA = c.Request.UserAgent()
+		}
+	}
+	emitRiskLogObservation(RiskLogObservation{
+		UserId:           userId,
+		Username:         obsUsername,
+		UserRole:         obsRole,
+		TokenId:          params.TokenId,
+		TokenName:        params.TokenName,
+		ModelName:        params.ModelName,
+		Group:            params.Group,
+		Quota:            params.Quota,
+		PromptTokens:     params.PromptTokens,
+		CompletionTokens: params.CompletionTokens,
+		IsError:          false,
+		ClientIP:         obsIP,
+		UserAgent:        obsUA,
+		Timestamp:        obsCreatedAt,
+	})
 	if !common.LogConsumeEnabled {
 		return
 	}

@@ -19,6 +19,6 @@ func UserDailyTokenLimit() gin.HandlerFunc {
 			})
 			return
 		}
-		c.Next()
+		GatewayLimits()(c)
 	}
 }

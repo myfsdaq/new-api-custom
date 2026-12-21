@@ -351,6 +351,24 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/self/export", middleware.UserAuth(), controller.ExportUserLogs)
 		logRoute.GET("/self/search", middleware.UserAuth(), middleware.SearchRateLimit(), controller.SearchUserLogs)
 
+		riskControlRoute := apiRouter.Group("/risk-control")
+		riskControlRoute.Use(middleware.DisableCache())
+		{
+			riskControlRoute.GET("/overview", middleware.AdminAuth(), controller.GetRiskControlOverview)
+			riskControlRoute.GET("/config", middleware.AdminAuth(), controller.GetRiskControlConfig)
+			riskControlRoute.POST("/actions", middleware.AdminAuth(), controller.ExecuteRiskControlAction)
+			riskControlRoute.PUT("/config", middleware.RootAuth(), controller.UpdateRiskControlConfig)
+		}
+
+		gatewayPolicyRoute := apiRouter.Group("/gateway-policy")
+		gatewayPolicyRoute.Use(middleware.DisableCache())
+		{
+			gatewayPolicyRoute.GET("/config", middleware.AdminAuth(), controller.GetGatewayPolicyConfig)
+			gatewayPolicyRoute.GET("/status", middleware.AdminAuth(), controller.GetGatewayPolicyStatus)
+			gatewayPolicyRoute.POST("/cooldowns/reset", middleware.AdminAuth(), controller.ResetGatewayChannelCooldown)
+			gatewayPolicyRoute.PUT("/config", middleware.RootAuth(), controller.UpdateGatewayPolicyConfig)
+		}
+
 		systemTaskRoute := apiRouter.Group("/system-task")
 		systemTaskRoute.Use(middleware.RootAuth())
 		{

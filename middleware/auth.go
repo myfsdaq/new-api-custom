@@ -653,6 +653,9 @@ func TokenAuth() func(c *gin.Context) {
 		if err != nil {
 			return
 		}
+		if !CheckRiskControl(c) {
+			return
+		}
 		ClientRestriction()(c)
 	}
 }

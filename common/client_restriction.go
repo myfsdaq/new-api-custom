@@ -46,6 +46,9 @@ var clientPresetMatchers = map[string]clientPresetMatcher{
 	"codex": {
 		uaSubstrings: []string{"codex", "openai-codex"},
 	},
+	"gemini-cli": {
+		uaSubstrings: []string{"gemini-cli", "geminicli", "google-genai-cli"},
+	},
 	"cursor": {
 		uaSubstrings: []string{"cursor"},
 	},
@@ -261,6 +264,78 @@ func matchClientPattern(pattern clientPatternMatcher, uaLower string, headers ht
 		}
 	}
 	return false
+}
+
+// IsValidClientRestrictionPreset reports whether preset is a recognized built-in client preset.
+func IsValidClientRestrictionPreset(preset string) bool {
+	_, ok := clientPresetMatchers[strings.ToLower(strings.TrimSpace(preset))]
+	return ok
+}
+
+// MatchesAnyClientPreset checks whether headers match any of the given client preset IDs.
+func MatchesAnyClientPreset(presets []string, headers http.Header) (bool, string) {
+	if len(presets) == 0 || headers == nil {
+		return false, ""
+	}
+	uaLower := strings.ToLower(headers.Get("User-Agent"))
+	for _, raw := range presets {
+		preset := strings.ToLower(strings.TrimSpace(raw))
+		if preset == "" {
+			continue
+		}
+		if matchClientPreset(preset, uaLower, headers) {
+			return true, preset
+		}
+	}
+	return false, ""
+}
+
+// EvaluateClientRestrictionRule evaluates a standalone allow/block client policy against request headers.
+func EvaluateClientRestrictionRule(mode string, presets []string, patternsRaw string, headers http.Header) (bool, string) {
+	patterns, err := parseClientRestrictionPatterns(patternsRaw)
+	if err != nil {
+		return true, ""
+	}
+	if len(presets) == 0 && len(patterns) == 0 {
+		return true, ""
+	}
+	if headers == nil {
+		if mode == ClientRestrictionModeAllow {
+			return false, "not_allowed"
+		}
+		return true, ""
+	}
+	uaLower := strings.ToLower(headers.Get("User-Agent"))
+	matched := ""
+	for _, raw := range presets {
+		preset := strings.ToLower(strings.TrimSpace(raw))
+		if preset != "" && matchClientPreset(preset, uaLower, headers) {
+			matched = preset
+			break
+		}
+	}
+	if matched == "" {
+		for _, pattern := range patterns {
+			if matchClientPattern(pattern, uaLower, headers) {
+				if pattern.isHeader {
+					matched = "header:" + pattern.header
+				} else {
+					matched = "pattern"
+				}
+				break
+			}
+		}
+	}
+	if mode == ClientRestrictionModeAllow {
+		if matched != "" {
+			return true, matched
+		}
+		return false, "not_allowed"
+	}
+	if matched != "" {
+		return false, matched
+	}
+	return true, ""
 }
 
 // CheckClientRestriction evaluates whether a request from userId with headers

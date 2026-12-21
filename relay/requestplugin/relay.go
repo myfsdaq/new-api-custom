@@ -488,6 +488,24 @@ func settle(c *gin.Context, outcome Outcome) *types.NewAPIError {
 	}
 	if rejected := outcome.Rejected; rejected != nil {
 		service.RequestPolicy(c).AddEvent(service.PolicyEvent{ErrorCode: string(types.ErrorCodeRequestRejected), ErrorSource: "local", Decision: service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "plugin"}, Health: "unchanged"})
+		if c != nil {
+			ip, ua := "", ""
+			if c.Request != nil {
+				ip = c.ClientIP()
+				ua = c.Request.UserAgent()
+			}
+			service.RecordRiskViolation(
+				c.GetInt("id"),
+				c.GetString("username"),
+				c.GetInt("role"),
+				c.GetInt("token_id"),
+				c.GetString("token_name"),
+				ip,
+				ua,
+				rejected.Code,
+				rejected.Message,
+			)
+		}
 		message := rejected.Message
 		if message == "" {
 			message = i18n.T(c, i18n.MsgRelayRequestRejected)

@@ -143,6 +143,8 @@ func GetRandomSatisfiedChannel(
 		channels, _ = filterCandidateIDs(group2model2channels[group][normalizedModel], model, filters)
 	}
 
+	channels = filterChannelIDsByCooldown(channels)
+
 	if len(channels) == 0 {
 		return nil, nil
 	}

@@ -222,6 +222,29 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 			filtered = append(filtered, ability)
 		}
 	}
+	if len(filtered) > 1 {
+		idSet := make([]int, 0, len(filtered))
+		for _, ab := range filtered {
+			idSet = append(idSet, ab.ChannelId)
+		}
+		allowedIDs := filterChannelIDsByCooldown(idSet)
+		if len(allowedIDs) > 0 && len(allowedIDs) < len(idSet) {
+			allowedMap := make(map[int]bool, len(allowedIDs))
+			for _, id := range allowedIDs {
+				allowedMap[id] = true
+			}
+			cooled := make([]Ability, 0, len(allowedIDs))
+			for _, ab := range filtered {
+				if allowedMap[ab.ChannelId] {
+					cooled = append(cooled, ab)
+				}
+			}
+			return cooled
+		}
+		if len(allowedIDs) == 0 {
+			return nil
+		}
+	}
 	return filtered
 }
 
