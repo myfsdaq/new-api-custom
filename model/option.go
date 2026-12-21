@@ -57,6 +57,11 @@ func InitOptionMap() {
 	common.OptionMap["UserDailyTokenLimitExemptions"] = common.UserDailyTokenLimitExemptions
 	common.OptionMap["SiteDailyTokenLimitEnabled"] = strconv.FormatBool(common.SiteDailyTokenLimitEnabled)
 	common.OptionMap["SiteDailyTokenLimit"] = strconv.FormatInt(common.SiteDailyTokenLimit, 10)
+	common.OptionMap["ClientRestrictionEnabled"] = strconv.FormatBool(common.ClientRestrictionEnabled)
+	common.OptionMap["ClientRestrictionMode"] = common.ClientRestrictionMode
+	common.OptionMap["ClientRestrictionPresets"] = common.ClientRestrictionPresets
+	common.OptionMap["ClientRestrictionPatterns"] = common.ClientRestrictionPatterns
+	common.OptionMap["ClientRestrictionExemptions"] = common.ClientRestrictionExemptions
 	common.OptionMap["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
 	common.OptionMap["LogConsumeEnabled"] = strconv.FormatBool(common.LogConsumeEnabled)
@@ -315,6 +320,18 @@ func validateOptionValue(key string, value string) error {
 	if key == "UserDailyTokenLimitExemptions" {
 		return common.ValidateUserConcurrencyLimitExemptions(value)
 	}
+	if key == "ClientRestrictionMode" {
+		return common.ValidateClientRestrictionMode(value)
+	}
+	if key == "ClientRestrictionPresets" {
+		return common.ValidateClientRestrictionPresets(value)
+	}
+	if key == "ClientRestrictionPatterns" {
+		return common.ValidateClientRestrictionPatterns(value)
+	}
+	if key == "ClientRestrictionExemptions" {
+		return common.ValidateUserConcurrencyLimitExemptions(value)
+	}
 	return nil
 }
 
@@ -473,6 +490,8 @@ func updateOptionMap(key string, value string) (err error) {
 			common.UserDailyTokenLimitEnabled = boolValue
 		case "SiteDailyTokenLimitEnabled":
 			common.SiteDailyTokenLimitEnabled = boolValue
+		case "ClientRestrictionEnabled":
+			common.SetClientRestrictionEnabled(boolValue)
 		case "EmailDomainRestrictionEnabled":
 			common.EmailDomainRestrictionEnabled = boolValue
 		case "EmailAliasRestrictionEnabled":
@@ -567,6 +586,22 @@ func updateOptionMap(key string, value string) (err error) {
 	case "SiteDailyTokenLimit":
 		intValue, _ := strconv.ParseInt(value, 10, 64)
 		common.SiteDailyTokenLimit = intValue
+	case "ClientRestrictionMode":
+		if err := common.SetClientRestrictionMode(value); err != nil {
+			return err
+		}
+	case "ClientRestrictionPresets":
+		if err := common.SetClientRestrictionPresets(value); err != nil {
+			return err
+		}
+	case "ClientRestrictionPatterns":
+		if err := common.SetClientRestrictionPatterns(value); err != nil {
+			return err
+		}
+	case "ClientRestrictionExemptions":
+		if err := common.SetClientRestrictionExemptions(value); err != nil {
+			return err
+		}
 	case "SMTPServer":
 		common.SMTPServer = value
 	case "SMTPPort":

@@ -17,6 +17,7 @@ rate_limit.total_reached: "You have reached the total request limit: maximum {{.
 rate_limit.user_concurrency_reached: "Too many concurrent requests for this user (maximum {{.Max}})"
 rate_limit.user_daily_tokens_reached: "Daily token quota exhausted. It resets at 00:00"
 rate_limit.site_daily_tokens_reached: "The site-wide daily token quota is exhausted. It resets at 00:00"
+client.restricted: "This client is not permitted to use this API"
 distributor.invalid_request: "Invalid request: {{.Error}}"
 distributor.invalid_channel_id: "Invalid channel ID"
 distributor.channel_disabled: "This channel has been disabled"

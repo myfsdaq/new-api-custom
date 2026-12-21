@@ -24,6 +24,7 @@ const (
 	MsgUserConcurrencyLimitReached = "rate_limit.user_concurrency_reached"
 	MsgUserDailyTokenLimitReached  = "rate_limit.user_daily_tokens_reached"
 	MsgSiteDailyTokenLimitReached  = "rate_limit.site_daily_tokens_reached"
+	MsgClientRestricted            = "client.restricted"
 
 	MsgDistributorInvalidRequest               = "distributor.invalid_request"
 	MsgDistributorInvalidChannelId             = "distributor.invalid_channel_id"

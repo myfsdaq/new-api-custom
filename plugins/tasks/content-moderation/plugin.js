@@ -13,6 +13,9 @@ const CATEGORIES = [
   "sexual/minors",
   "violence",
   "violence/graphic",
+  "translation",
+  "tavern",
+  "ai-bot",
 ];
 
 export const meta = {
@@ -72,6 +75,15 @@ export const meta = {
         description: { en: "Also send images in user messages to the moderation API", zh: "同时把用户消息中的图片发给审核接口" },
         default: true,
       },
+      includeSystem: {
+        type: "boolean",
+        title: { en: "Check system instructions", zh: "检查系统提示词" },
+        description: {
+          en: "Also send system prompts and instructions (up to 4000 characters) to detect translation, tavern/roleplay, and AI bot requests",
+          zh: "同时发送系统提示词和指令（最多 4000 字符），用于识别翻译、酒馆/角色扮演和 AI 机器人请求",
+        },
+        default: true,
+      },
       categories: {
         type: "array",
         title: { en: "Blocked categories", zh: "拦截的类别" },
@@ -96,6 +108,9 @@ export const meta = {
             { en: "Sexual content involving minors", zh: "涉及未成年人的色情" },
             { en: "Violence", zh: "暴力" },
             { en: "Graphic violence", zh: "血腥暴力" },
+            { en: "Translation", zh: "翻译" },
+            { en: "Tavern / roleplay", zh: "酒馆 / 角色扮演" },
+            { en: "AI bot", zh: "AI 机器人" },
           ],
         },
       },
@@ -154,6 +169,56 @@ function textOf(content) {
     }
   }
   return texts.join("\n");
+}
+
+// System instructions are capped so large coding-agent system prompts do not
+// overwhelm the moderation endpoint while keeping translation, tavern, and bot
+// personas intact.
+const MAX_SYSTEM_CHARS = 4000;
+
+function trimSystemText(text) {
+  if (text.length <= MAX_SYSTEM_CHARS) return text;
+  let end = MAX_SYSTEM_CHARS;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return text.slice(0, end);
+}
+
+// systemText extracts system prompts and instructions across chat formats.
+function systemText(format, body) {
+  const texts = [];
+  const add = (value) => {
+    const text = textOf(value).trim();
+    if (text !== "") texts.push(text);
+  };
+  switch (format) {
+    case "openai":
+      if (Array.isArray(body.messages)) {
+        for (const m of body.messages) {
+          if (m && (m.role === "system" || m.role === "developer")) add(m.content);
+        }
+      }
+      break;
+    case "claude":
+      add(body.system);
+      break;
+    case "openai_responses":
+      if (typeof body.instructions === "string") add(body.instructions);
+      else if (Array.isArray(body.instructions)) {
+        for (const item of body.instructions) {
+          if (typeof item === "string") add(item);
+          else if (item && typeof item === "object") add(item.content !== undefined ? item.content : item.text);
+        }
+      }
+      break;
+    case "gemini":
+      for (const instruction of [body.systemInstruction, body.system_instruction]) {
+        if (instruction && Array.isArray(instruction.parts)) add(instruction.parts);
+      }
+      break;
+  }
+  const joined = texts.join("\n").trim();
+  return joined === "" ? "" : trimSystemText(joined);
 }
 
 // userMessages returns each user message in order: its text, and the JSON
@@ -342,14 +407,22 @@ export function ingress(ctx, req) {
   const config = ctx.config;
   if (ctx.path === MODERATION_PATH || !req.body || typeof req.body !== "object") return { action: "continue" };
   const messages = userMessages(ctx.format, req.body);
-  if (messages.length === 0) return { action: "continue" };
+  const sysText = config.includeSystem !== false ? systemText(ctx.format, req.body) : "";
+  if (messages.length === 0 && sysText === "") return { action: "continue" };
   const attachments = utils.attachments().filter((attachment) => sendable(config, attachment));
   const hasContent = (message) => message.text.trim() !== "" || attachments.some((attachment) => belongsTo(message, attachment));
   let selected = messages.filter(hasContent);
   if (config.scope !== "all_user") selected = selected.slice(-1);
-  if (selected.length === 0) return { action: "continue" };
+  if (selected.length === 0 && sysText === "") return { action: "continue" };
 
-  const texts = selected.map((message) => message.text).filter((text) => text.trim() !== "");
+  let texts = selected.map((message) => message.text).filter((text) => text.trim() !== "");
+  if (sysText !== "") {
+    if (config.scope !== "all_user") {
+      texts = [texts.length > 0 ? "System instructions:\n" + sysText + "\n\nUser message:\n" + texts.join("\n") : "System instructions:\n" + sysText];
+    } else {
+      texts = ["System instructions:\n" + sysText, ...texts];
+    }
+  }
   const images = [];
   let documents = 0;
   for (const attachment of attachments) {

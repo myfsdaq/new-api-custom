@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ClientRestrictionSection } from '../request-limits/client-restriction-section'
 import { RateLimitSection } from '../request-limits/rate-limit-section'
 import { SSRFSection } from '../request-limits/ssrf-section'
 import { TokenLimitSection } from '../request-limits/token-limit-section'
@@ -50,6 +51,21 @@ const SECURITY_SECTIONS = [
     ),
   },
 
+  {
+    id: 'client-restrictions',
+    titleKey: 'Client Restrictions',
+    build: (settings: SecuritySettings) => (
+      <ClientRestrictionSection
+        defaultValues={{
+          ClientRestrictionEnabled: settings.ClientRestrictionEnabled,
+          ClientRestrictionMode: settings.ClientRestrictionMode,
+          ClientRestrictionPresets: settings.ClientRestrictionPresets,
+          ClientRestrictionPatterns: settings.ClientRestrictionPatterns,
+          ClientRestrictionExemptions: settings.ClientRestrictionExemptions,
+        }}
+      />
+    ),
+  },
   {
     id: 'ssrf',
     titleKey: 'SSRF Protection',

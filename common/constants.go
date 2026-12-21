@@ -85,6 +85,11 @@ var UserDailyTokenLimitExemptions = ""
 var UserDailyTokenExemptUIDs sync.Map
 var SiteDailyTokenLimitEnabled = false
 var SiteDailyTokenLimit int64 = 10000000
+var ClientRestrictionEnabled = false
+var ClientRestrictionMode = "block"
+var ClientRestrictionPresets = ""
+var ClientRestrictionPatterns = ""
+var ClientRestrictionExemptions = ""
 
 var EmailDomainRestrictionEnabled = false // 是否启用邮箱域名限制
 var EmailAliasRestrictionEnabled = false  // 是否启用邮箱别名限制

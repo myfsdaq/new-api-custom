@@ -632,7 +632,33 @@ func TestContentModerationPlugin(t *testing.T) {
 		}, result)
 		require.Len(t, calls, 1)
 		assert.Equal(t, "Bearer sk-test", calls[0].Authorization)
+		assert.Equal(t, map[string]any{"input": "System instructions:\nBe brief\n\nUser message:\nsecond\nquestion", "model": "omni-moderation-latest"}, calls[0].Body)
+	})
+	t.Run("includeSystem false omits system instructions", func(t *testing.T) {
+		config := map[string]any{"apiKey": "sk-test", "includeSystem": false}
+		result, calls, err := runModeration(t, config, "openai", "/v1/chat/completions", chat, http.StatusOK, clean)
+		require.NoError(t, err)
+		assert.Equal(t, "continue", result.Action)
+		require.Len(t, calls, 1)
 		assert.Equal(t, map[string]any{"input": "second\nquestion", "model": "omni-moderation-latest"}, calls[0].Body)
+	})
+	t.Run("scenario categories reject translation tavern and ai-bot", func(t *testing.T) {
+		for _, category := range []string{"translation", "tavern", "ai-bot"} {
+			config := map[string]any{"categories": []string{"translation", "tavern", "ai-bot"}}
+			result, _, err := runModeration(t, config, "openai", "/v1/chat/completions", chat, http.StatusOK, moderationResult(map[string]bool{category: true}))
+			require.NoError(t, err, category)
+			assert.Equal(t, "reject", result.Action, category)
+			assert.Equal(t, category, result.RuleID, category)
+			assert.Equal(t, []jsplugin.TransformFinding{{Rule: category, Category: category, Count: 1}}, result.Findings, category)
+		}
+	})
+	t.Run("system instructions are capped at 4000 characters", func(t *testing.T) {
+		longSystem := `{"model":"gpt-test","messages":[{"role":"system","content":"` + strings.Repeat("s", 5000) + `"},{"role":"user","content":"hi"}]}`
+		result, calls, err := runModeration(t, defaults, "openai", "/v1/chat/completions", longSystem, http.StatusOK, clean)
+		require.NoError(t, err)
+		assert.Equal(t, "continue", result.Action)
+		require.Len(t, calls, 1)
+		assert.Equal(t, "System instructions:\n"+strings.Repeat("s", 4000)+"\n\nUser message:\nhi", calls[0].Body["input"])
 	})
 	t.Run("clean text continues", func(t *testing.T) {
 		result, calls, err := runModeration(t, defaults, "openai", "/v1/chat/completions", chat, http.StatusOK, clean)
@@ -661,7 +687,7 @@ func TestContentModerationPlugin(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []jsplugin.TransformFinding{{Rule: "violence", Category: "violence", Count: 2}}, result.Findings)
 		require.Len(t, calls, 1)
-		assert.Equal(t, map[string]any{"input": []any{"first question", "second\nquestion"}}, calls[0].Body, "an empty model is left out")
+		assert.Equal(t, map[string]any{"input": []any{"System instructions:\nBe brief", "first question", "second\nquestion"}}, calls[0].Body, "an empty model is left out")
 	})
 	t.Run("user text of each format", func(t *testing.T) {
 		tests := []struct {
@@ -670,7 +696,7 @@ func TestContentModerationPlugin(t *testing.T) {
 		}{
 			{"openai_responses", "/v1/responses", `{"input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]},{"type":"function_call_output","call_id":"c","output":"x"}]}`, "hello"},
 			{"openai_responses", "/v1/responses", `{"input":"plain"}`, "plain"},
-			{"claude", "/v1/messages", `{"system":"s","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"tool_result","tool_use_id":"t","content":"x"}]}]}`, "hi"},
+			{"claude", "/v1/messages", `{"system":"s","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"tool_result","tool_use_id":"t","content":"x"}]}]}`, "System instructions:\ns\n\nUser message:\nhi"},
 			{"gemini", "/v1beta/models/gemini:generateContent", `{"contents":[{"role":"user","parts":[{"text":"bonjour"}]},{"role":"model","parts":[{"text":"salut"}]}]}`, "bonjour"},
 			{"openai", "/v1/completions", `{"prompt":["one","two"]}`, "two"},
 			{"embedding", "/v1/embeddings", `{"input":"embed me"}`, "embed me"},
@@ -684,16 +710,23 @@ func TestContentModerationPlugin(t *testing.T) {
 		}
 	})
 	t.Run("no call without user text", func(t *testing.T) {
+		noSystem := map[string]any{"apiKey": "sk-test", "includeSystem": false}
 		for _, tc := range []struct{ format, path, body string }{
 			{"openai", "/v1/moderations", `{"input":"check me"}`},
 			{"openai", "/v1/chat/completions", `{"messages":[{"role":"system","content":"only system"},{"role":"user","content":"  "}]}`},
 			{"openai_audio", "/v1/audio/speech", `{"input":"speak"}`},
 		} {
-			result, calls, err := runModeration(t, defaults, tc.format, tc.path, tc.body, http.StatusOK, flagged)
+			result, calls, err := runModeration(t, noSystem, tc.format, tc.path, tc.body, http.StatusOK, flagged)
 			require.NoError(t, err, tc.body)
 			assert.Equal(t, "continue", result.Action, tc.body)
 			assert.Empty(t, calls, tc.body)
 		}
+		// With includeSystem enabled by default, a system-only chat request is still checked.
+		result, calls, err := runModeration(t, defaults, "openai", "/v1/chat/completions", `{"messages":[{"role":"system","content":"only system"},{"role":"user","content":"  "}]}`, http.StatusOK, flagged)
+		require.NoError(t, err)
+		assert.Equal(t, "reject", result.Action)
+		require.Len(t, calls, 1)
+		assert.Equal(t, "System instructions:\nonly system", calls[0].Body["input"])
 	})
 	t.Run("a failing API fails the instance", func(t *testing.T) {
 		for _, tc := range []struct {
