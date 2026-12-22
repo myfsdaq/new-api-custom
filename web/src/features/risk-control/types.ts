@@ -248,6 +248,7 @@ export interface RiskControlConfig {
   window_minutes: number
   scan_hours: number
   temp_block_minutes: number
+  auto_disable_after_blocks: number
   exempt_user_ids: string
   relay_user_agents: string[]
   rules: RiskControlRulesConfig

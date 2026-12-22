@@ -127,21 +127,23 @@ type riskEvalMetrics struct {
 }
 
 type riskControlEngine struct {
-	mu              sync.Mutex
-	nowFn           func() time.Time
-	lastCleanupAt   int64
-	users           map[int]*riskEntityWindow
-	tokens          map[int]*riskEntityWindow
-	ipUsers         map[string]map[int]*riskIPUserRef
-	userBlocks      map[int]*RiskTempBlock
-	tokenBlocks     map[int]*RiskTempBlock
-	cooldowns       map[string]int64
-	dismissedUsers  map[int]int64
-	dismissedTokens map[int]int64
-	events          []RiskEvent
-	eventSeq        int64
-	disableUserFn   func(userID int) error
-	disableTokenFn  func(tokenID int) error
+	mu               sync.Mutex
+	nowFn            func() time.Time
+	lastCleanupAt    int64
+	users            map[int]*riskEntityWindow
+	tokens           map[int]*riskEntityWindow
+	ipUsers          map[string]map[int]*riskIPUserRef
+	userBlocks       map[int]*RiskTempBlock
+	tokenBlocks      map[int]*RiskTempBlock
+	userBlockTimes   map[int][]int64
+	userBlockResetAt map[int]int64
+	cooldowns        map[string]int64
+	dismissedUsers   map[int]int64
+	dismissedTokens  map[int]int64
+	events           []RiskEvent
+	eventSeq         int64
+	disableUserFn    func(userID int) error
+	disableTokenFn   func(tokenID int) error
 }
 
 var defaultRiskEngine = newRiskControlEngine()
@@ -155,17 +157,19 @@ func init() {
 
 func newRiskControlEngine() *riskControlEngine {
 	return &riskControlEngine{
-		nowFn:           time.Now,
-		users:           make(map[int]*riskEntityWindow),
-		tokens:          make(map[int]*riskEntityWindow),
-		ipUsers:         make(map[string]map[int]*riskIPUserRef),
-		userBlocks:      make(map[int]*RiskTempBlock),
-		tokenBlocks:     make(map[int]*RiskTempBlock),
-		cooldowns:       make(map[string]int64),
-		dismissedUsers:  make(map[int]int64),
-		dismissedTokens: make(map[int]int64),
-		disableUserFn:   defaultDisableUserByRisk,
-		disableTokenFn:  defaultDisableTokenByRisk,
+		nowFn:            time.Now,
+		users:            make(map[int]*riskEntityWindow),
+		tokens:           make(map[int]*riskEntityWindow),
+		ipUsers:          make(map[string]map[int]*riskIPUserRef),
+		userBlocks:       make(map[int]*RiskTempBlock),
+		tokenBlocks:      make(map[int]*RiskTempBlock),
+		userBlockTimes:   make(map[int][]int64),
+		userBlockResetAt: make(map[int]int64),
+		cooldowns:        make(map[string]int64),
+		dismissedUsers:   make(map[int]int64),
+		dismissedTokens:  make(map[int]int64),
+		disableUserFn:    defaultDisableUserByRisk,
+		disableTokenFn:   defaultDisableTokenByRisk,
 	}
 }
 
@@ -663,6 +667,7 @@ func (e *riskControlEngine) evaluateRealtimeLocked(cfg risk_control_setting.Conf
 				ExpiresAt:  expiresAt,
 				Auto:       true,
 			}
+			e.userBlockTimes[win.userID] = appendBounded(e.userBlockTimes[win.userID], now, riskMaxSamplesPerEntity)
 			pending = append(pending, pendingEnforcement{
 				action:    risk_control_setting.ActionTempBlock,
 				userID:    win.userID,
@@ -750,6 +755,48 @@ func (e *riskControlEngine) executePendingEnforcements(items []pendingEnforcemen
 				"rule":       item.rule,
 				"score":      item.score,
 				"detail":     item.detail,
+			})
+			cfg := risk_control_setting.GetConfig()
+			if cfg.AutoDisableAfterBlocks <= 0 {
+				continue
+			}
+			now := e.nowUnix()
+			blockCount := e.countAutoTempBlocks(item.userID, cfg, now)
+			if blockCount < cfg.AutoDisableAfterBlocks {
+				continue
+			}
+			detail := fmt.Sprintf("Auto-disabled after %d temporary blocks (%s)", blockCount, item.detail)
+			if e.disableUserFn != nil {
+				if err := e.disableUserFn(item.userID); err != nil {
+					common.SysError(common.LogText("risk control: auto disable user %d failed: %s", item.userID, err.Error()))
+					continue
+				}
+			}
+			e.mu.Lock()
+			delete(e.userBlocks, item.userID)
+			e.appendEventLocked(RiskEvent{
+				Timestamp:  now,
+				TargetType: "user",
+				TargetID:   item.userID,
+				UserID:     item.userID,
+				Username:   item.username,
+				TokenID:    item.tokenID,
+				TokenName:  item.tokenName,
+				Rule:       "auto_disable_after_blocks",
+				Category:   item.category,
+				Action:     risk_control_setting.ActionDisableUser,
+				Score:      item.score,
+				Auto:       true,
+				Detail:     detail,
+			})
+			e.mu.Unlock()
+			recordRiskAuditLog(nil, common.RoleRootUser, item.userID, "risk_control.auto_disable_user", map[string]any{
+				"user_id":     item.userID,
+				"username":    item.username,
+				"rule":        "auto_disable_after_blocks",
+				"score":       item.score,
+				"block_count": blockCount,
+				"detail":      detail,
 			})
 		}
 	}
@@ -1035,6 +1082,77 @@ func (e *riskControlEngine) resetTokenStatsLocked(tokenID int, now int64) {
 	}
 }
 
+func (e *riskControlEngine) resetUserBlockCountLocked(userID int, now int64) {
+	delete(e.userBlockTimes, userID)
+	e.userBlockResetAt[userID] = now
+}
+
+// ResetRiskUserBlockCount clears the escalation count for automatic disables
+// when an administrator re-enables a user through user management.
+func ResetRiskUserBlockCount(userID int) {
+	if userID <= 0 {
+		return
+	}
+	e := defaultRiskEngine
+	e.mu.Lock()
+	e.resetUserBlockCountLocked(userID, e.nowUnix())
+	e.mu.Unlock()
+}
+
+func (e *riskControlEngine) countAutoTempBlocks(userID int, cfg risk_control_setting.Config, now int64) int {
+	if userID <= 0 {
+		return 0
+	}
+	windowCutoff := now - int64(cfg.ScanHours)*3600
+	cutoff := windowCutoff
+	e.mu.Lock()
+	if resetAt := e.userBlockResetAt[userID]; resetAt > cutoff {
+		cutoff = resetAt
+	}
+	memCount := 0
+	kept := e.userBlockTimes[userID][:0]
+	for _, ts := range e.userBlockTimes[userID] {
+		if ts >= windowCutoff {
+			kept = append(kept, ts)
+			if ts >= cutoff {
+				memCount++
+			}
+		}
+	}
+	if len(kept) == 0 {
+		delete(e.userBlockTimes, userID)
+	} else {
+		e.userBlockTimes[userID] = kept
+	}
+	e.mu.Unlock()
+
+	if model.LOG_DB == nil {
+		return memCount
+	}
+	var lastEnable int64
+	if err := model.LOG_DB.Model(&model.AuditLog{}).
+		Select("COALESCE(MAX(created_at), 0)").
+		Where("user_id = ? AND action = ? AND created_at >= ?", userID, "risk_control.enable_user", windowCutoff).
+		Scan(&lastEnable).Error; err != nil {
+		common.SysError(common.LogText("risk control: failed to check re-enable history for user %d: %s", userID, err.Error()))
+	}
+	query := model.LOG_DB.Model(&model.AuditLog{}).
+		Where("user_id = ? AND action = ?", userID, "risk_control.auto_temp_block")
+	if lastEnable > 0 && lastEnable >= cutoff {
+		// Strictly greater avoids re-counting pre-enable blocks in the same second;
+		// memCount still captures any new block recorded after re-enable.
+		query = query.Where("created_at > ?", lastEnable)
+	} else {
+		query = query.Where("created_at >= ?", cutoff)
+	}
+	var dbCount int64
+	if err := query.Count(&dbCount).Error; err != nil {
+		common.SysError(common.LogText("risk control: failed to count temp blocks for user %d: %s", userID, err.Error()))
+		return memCount
+	}
+	return max(memCount, int(dbCount))
+}
+
 // ResetRiskTokenStats starts fresh risk observations when a disabled token is
 // enabled again through token management.
 func ResetRiskTokenStats(tokenID int) {
@@ -1149,6 +1267,25 @@ func (e *riskControlEngine) maybeCleanupLocked(now int64, windowSec int64) {
 		if block.ExpiresAt <= now {
 			delete(e.tokenBlocks, id)
 			e.resetTokenStatsLocked(id, now)
+		}
+	}
+	blockRetentionCutoff := now - 168*3600
+	for id, times := range e.userBlockTimes {
+		kept := times[:0]
+		for _, ts := range times {
+			if ts >= blockRetentionCutoff {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(e.userBlockTimes, id)
+		} else {
+			e.userBlockTimes[id] = kept
+		}
+	}
+	for id, ts := range e.userBlockResetAt {
+		if ts < blockRetentionCutoff {
+			delete(e.userBlockResetAt, id)
 		}
 	}
 	for k, ts := range e.cooldowns {

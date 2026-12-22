@@ -9,8 +9,10 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/risk_control_setting"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func withRiskConfig(t *testing.T, cfg risk_control_setting.Config) {
@@ -404,7 +406,110 @@ func TestRiskControlConfigValidation(t *testing.T) {
 	_, _, err = risk_control_setting.NormalizeAndValidate(badUIDs)
 	assert.Error(t, err)
 
+	badAutoDisable := cfg
+	badAutoDisable.AutoDisableAfterBlocks = -1
+	_, _, err = risk_control_setting.NormalizeAndValidate(badAutoDisable)
+	assert.Error(t, err)
+	badAutoDisable.AutoDisableAfterBlocks = 1001
+	_, _, err = risk_control_setting.NormalizeAndValidate(badAutoDisable)
+	assert.Error(t, err)
+	validAutoDisable := cfg
+	validAutoDisable.AutoDisableAfterBlocks = 3
+	normalized, _, err = risk_control_setting.NormalizeAndValidate(validAutoDisable)
+	require.NoError(t, err)
+	assert.Equal(t, 3, normalized.AutoDisableAfterBlocks)
+
 	appended, err := risk_control_setting.AppendExemptUserID("10, 2", 5)
 	require.NoError(t, err)
 	assert.Equal(t, "2,5,10", appended)
+}
+
+func TestRiskControlAutoDisableAfterTempBlocks(t *testing.T) {
+	previousLogDB := model.LOG_DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.AuditLog{}))
+	model.LOG_DB = db
+	t.Cleanup(func() {
+		model.LOG_DB = previousLogDB
+		assert.NoError(t, sqlDB.Close())
+	})
+
+	cfg := risk_control_setting.DefaultConfig()
+	cfg.WindowMinutes = 60
+	cfg.ScanHours = 24
+	cfg.TempBlockMinutes = 1
+	cfg.AutoDisableAfterBlocks = 3
+	cfg.Rules.MultiIP.MinDistinctIPs = 2
+	cfg.Rules.MultiIP.Action = risk_control_setting.ActionTempBlock
+	withRiskConfig(t, cfg)
+
+	now := time.Now().Add(-10 * time.Minute)
+	disabledUsers := make([]int, 0)
+	newEngine := func() *riskControlEngine {
+		e := newRiskControlEngine()
+		e.nowFn = func() time.Time { return now }
+		e.disableUserFn = func(userID int) error {
+			disabledUsers = append(disabledUsers, userID)
+			return nil
+		}
+		return e
+	}
+	triggerBlock := func(e *riskControlEngine, userID int, ipPrefix string) {
+		allowed, _ := e.checkAndObserveRequest(userID, "repeat-offender", common.RoleCommonUser, 700, "k", ipPrefix+".1", "ua-1", "/v1/chat/completions")
+		assert.True(t, allowed)
+		allowed, _ = e.checkAndObserveRequest(userID, "repeat-offender", common.RoleCommonUser, 700, "k", ipPrefix+".2", "ua-1", "/v1/chat/completions")
+		assert.False(t, allowed)
+	}
+
+	engine := newEngine()
+	// 1st auto temp block
+	triggerBlock(engine, 77, "198.51.100")
+	assert.Empty(t, disabledUsers)
+
+	// Temp block expiry and manual unblock must not reset escalation count.
+	now = now.Add(2 * time.Minute)
+	require.NoError(t, engine.executeAdminAction(nil, common.RoleAdminUser, RiskActionRequest{Action: "unblock_user", UserID: 77}))
+
+	// 2nd auto temp block
+	triggerBlock(engine, 77, "198.51.101")
+	assert.Empty(t, disabledUsers)
+
+	// Simulate process restart: new engine relies on audit_logs history.
+	now = now.Add(2 * time.Minute)
+	restarted := newEngine()
+	triggerBlock(restarted, 77, "198.51.102")
+	require.Equal(t, []int{77}, disabledUsers)
+	restarted.mu.Lock()
+	assert.NotContains(t, restarted.userBlocks, 77)
+	require.NotEmpty(t, restarted.events)
+	lastEvent := restarted.events[len(restarted.events)-1]
+	restarted.mu.Unlock()
+	assert.Equal(t, "auto_disable_after_blocks", lastEvent.Rule)
+	assert.Equal(t, risk_control_setting.ActionDisableUser, lastEvent.Action)
+
+	// Re-enabling the user resets escalation count so the next block does not immediately disable.
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.UserSession{}))
+	t.Cleanup(func() {
+		_ = model.DB.Migrator().DropTable(&model.UserSession{})
+		_ = model.DB.Migrator().DropTable(&model.User{})
+	})
+	require.NoError(t, model.DB.Create(&model.User{Id: 77, Username: "repeat-offender", Role: common.RoleCommonUser, Status: common.UserStatusDisabled}).Error)
+	require.NoError(t, restarted.executeAdminAction(nil, common.RoleAdminUser, RiskActionRequest{Action: "enable_user", UserID: 77}))
+
+	disabledUsers = nil
+	now = now.Add(2 * time.Minute)
+	triggerBlock(restarted, 77, "198.51.103")
+	assert.Empty(t, disabledUsers)
+
+	// Setting threshold to 0 disables escalation.
+	cfg.AutoDisableAfterBlocks = 0
+	require.NoError(t, risk_control_setting.SetConfig(cfg))
+	now = now.Add(2 * time.Minute)
+	triggerBlock(restarted, 77, "198.51.104")
+	now = now.Add(2 * time.Minute)
+	triggerBlock(restarted, 77, "198.51.105")
+	assert.Empty(t, disabledUsers)
 }

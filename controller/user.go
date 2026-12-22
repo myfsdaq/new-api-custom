@@ -1244,6 +1244,9 @@ func ManageUser(c *gin.Context) {
 	if err := model.InvalidateUserTokensCache(user.Id); err != nil {
 		common.SysLog(common.LogText("failed to invalidate tokens cache for user %d: %s", user.Id, err.Error()))
 	}
+	if req.Action == "enable" {
+		service.ResetRiskUserBlockCount(user.Id)
+	}
 	recordManageAuditFor(c, user.Id, "user.manage", map[string]any{
 		"action":              req.Action,
 		"username":            user.Username,

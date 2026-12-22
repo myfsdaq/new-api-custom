@@ -186,6 +186,7 @@ const sampleConfigPayload: RiskControlConfigPayload = {
     window_minutes: 15,
     scan_hours: 24,
     temp_block_minutes: 30,
+    auto_disable_after_blocks: 0,
     exempt_user_ids: '1',
     relay_user_agents: ['new-api', 'one-api'],
     rules: {
@@ -317,6 +318,11 @@ describe('RiskControl page', () => {
     })
     fireEvent.click(rulesTab)
 
+    const autoDisableInput = await screen.findByLabelText(
+      'Auto Disable After Temp Blocks'
+    )
+    fireEvent.change(autoDisableInput, { target: { value: '3' } })
+
     const saveBtn = await screen.findByRole('button', { name: 'Save Rules' })
     fireEvent.click(saveBtn)
 
@@ -325,6 +331,7 @@ describe('RiskControl page', () => {
         expect.objectContaining({
           enabled: true,
           window_minutes: 15,
+          auto_disable_after_blocks: 3,
           relay_user_agents: ['new-api', 'one-api'],
         })
       )

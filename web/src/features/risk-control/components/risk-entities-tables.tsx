@@ -638,6 +638,12 @@ export function RiskBlocksAndEventsPanel(props: RiskBlocksAndEventsPanelProps) {
             <TableBody>
               {props.events.map((ev) => {
                 const ruleMeta = RISK_RULE_META[ev.rule as RiskRuleKey]
+                let ruleLabel = ev.rule
+                if (ruleMeta) {
+                  ruleLabel = t(ruleMeta.labelKey)
+                } else if (ev.rule === 'auto_disable_after_blocks') {
+                  ruleLabel = t('Auto Disable After Temp Blocks')
+                }
                 const actionKey = RISK_EVENT_ACTION_LABEL[ev.action]
                 return (
                   <TableRow key={ev.id}>
@@ -658,7 +664,7 @@ export function RiskBlocksAndEventsPanel(props: RiskBlocksAndEventsPanelProps) {
                       ) : null}
                     </TableCell>
                     <TableCell className='align-middle text-xs'>
-                      {ruleMeta ? t(ruleMeta.labelKey) : ev.rule}
+                      {ruleLabel}
                     </TableCell>
                     <TableCell className='align-middle'>
                       <Badge

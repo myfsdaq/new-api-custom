@@ -144,7 +144,7 @@ export function RiskRulesPanel(props: RiskRulesPanelProps) {
             />
           </div>
 
-          <div className='grid gap-4 sm:grid-cols-3'>
+          <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
             <div className='space-y-1.5'>
               <Label htmlFor='risk-window-minutes'>
                 {t('Live Window (minutes)')}
@@ -207,6 +207,39 @@ export function RiskRulesPanel(props: RiskRulesPanelProps) {
                   }))
                 }
               />
+            </div>
+            <div className='space-y-1.5'>
+              <Label htmlFor='risk-auto-disable-after-blocks'>
+                {t('Auto Disable After Temp Blocks')}
+              </Label>
+              <Input
+                id='risk-auto-disable-after-blocks'
+                type='number'
+                min={0}
+                max={1000}
+                disabled={disabled}
+                value={draft.auto_disable_after_blocks}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    auto_disable_after_blocks: Math.min(
+                      1000,
+                      Math.max(
+                        0,
+                        parseIntInput(
+                          e.target.value,
+                          prev.auto_disable_after_blocks
+                        )
+                      )
+                    ),
+                  }))
+                }
+              />
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  '0 disables escalation. Counts auto temp blocks within the scan range.'
+                )}
+              </p>
             </div>
           </div>
 

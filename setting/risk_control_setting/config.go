@@ -133,13 +133,14 @@ type RulesConfig struct {
 }
 
 type Config struct {
-	Enabled          bool        `json:"enabled"`
-	WindowMinutes    int         `json:"window_minutes"`
-	ScanHours        int         `json:"scan_hours"`
-	TempBlockMinutes int         `json:"temp_block_minutes"`
-	ExemptUserIDs    string      `json:"exempt_user_ids"`
-	RelayUserAgents  []string    `json:"relay_user_agents"`
-	Rules            RulesConfig `json:"rules"`
+	Enabled                bool        `json:"enabled"`
+	WindowMinutes          int         `json:"window_minutes"`
+	ScanHours              int         `json:"scan_hours"`
+	TempBlockMinutes       int         `json:"temp_block_minutes"`
+	AutoDisableAfterBlocks int         `json:"auto_disable_after_blocks"`
+	ExemptUserIDs          string      `json:"exempt_user_ids"`
+	RelayUserAgents        []string    `json:"relay_user_agents"`
+	Rules                  RulesConfig `json:"rules"`
 }
 
 var defaultRelayUserAgents = []string{
@@ -367,6 +368,9 @@ func NormalizeAndValidate(cfg Config) (Config, map[int]bool, error) {
 	}
 	if cfg.TempBlockMinutes < 1 || cfg.TempBlockMinutes > 10080 {
 		return Config{}, nil, common.NewMessage("Temporary block duration must be between 1 and 10080 minutes")
+	}
+	if cfg.AutoDisableAfterBlocks < 0 || cfg.AutoDisableAfterBlocks > 1000 {
+		return Config{}, nil, common.NewMessage("Auto disable threshold must be between 0 and 1000")
 	}
 	cfg.ExemptUserIDs = strings.TrimSpace(cfg.ExemptUserIDs)
 	exempt, err := common.ParseUserIDSet(cfg.ExemptUserIDs)

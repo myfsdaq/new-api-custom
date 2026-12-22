@@ -930,6 +930,7 @@ func (e *riskControlEngine) executeAdminAction(c *gin.Context, actorRole int, re
 		delete(e.userBlocks, user.Id)
 		if req.Action == "enable_user" {
 			e.resetUserStatsLocked(user.Id, now)
+			e.resetUserBlockCountLocked(user.Id, now)
 		}
 		e.appendEventLocked(RiskEvent{
 			Timestamp:  now,
