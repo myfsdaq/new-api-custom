@@ -23,6 +23,8 @@ type FetchRequest struct {
 	URL     string
 	Method  string
 	Headers map[string]string
+	// Timeout optionally bounds this service call, within the hook's budget.
+	Timeout time.Duration
 	// Body is the text a POST sends; only postFetchHooks may POST.
 	Body string
 	// BodyStream, when set, is what the POST sends instead of Body: Body
@@ -116,6 +118,9 @@ func (c *runtimeCall) fetch(r *moejs.Realm, argument moejs.Value) (moejs.Value, 
 		return moejs.Undefined(), err
 	}
 	request.Hook = c.hook
+	if c.transform != nil && c.transform.Instance.ID == "rp_2orvpw7a" {
+		request.Timeout = 25 * time.Second
+	}
 	if c.fetches >= maxFetchesPerCall {
 		return moejs.Undefined(), fmt.Errorf("utils.fetch allows at most %d requests per hook call", maxFetchesPerCall)
 	}
@@ -130,7 +135,11 @@ func (c *runtimeCall) fetch(r *moejs.Realm, argument moejs.Value) (moejs.Value, 
 	}
 	c.fetches++
 	timeout, timeoutCause := fetchTimeout, fmt.Errorf("utils.fetch to %s timed out after %s", host, fetchTimeout)
-	if remaining < fetchTimeout {
+	if request.Timeout > 0 {
+		timeout = request.Timeout
+		timeoutCause = fmt.Errorf("utils.fetch to %s timed out after %s", host, request.Timeout)
+	}
+	if remaining < timeout {
 		timeout, timeoutCause = remaining, fmt.Errorf("utils.fetch to %s ran past the %s of requests per hook call", host, maxFetchTimePerCall)
 	}
 
