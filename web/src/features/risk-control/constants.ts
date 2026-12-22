@@ -127,9 +127,9 @@ export const RISK_RULE_META: Record<
     category: 'probe',
   },
   multi_ip: {
-    labelKey: 'Multi-IP Concurrent Access',
+    labelKey: 'Multi-IP Shared Account or Token',
     descKey:
-      'Flags a single token or user accessed from many distinct IP addresses.',
+      'Alerts whenever a single token or user is accessed from multiple IP addresses; User-Agent is not required.',
     category: 'distribution',
   },
   multi_ua: {
@@ -145,9 +145,9 @@ export const RISK_RULE_META: Record<
     category: 'relay',
   },
   sustained_relay: {
-    labelKey: '24/7 Sustained Multi-Model Traffic',
+    labelKey: 'Sustained Multi-Model Multi-IP Traffic',
     descKey:
-      'Flags continuous multi-hour high-volume multi-model usage characteristic of a single-IP reseller.',
+      'Flags continuous high-volume multi-model usage from multiple IPs; no User-Agent signature is required.',
     category: 'relay',
   },
   policy_violation_burst: {

@@ -73,10 +73,16 @@ var optionalPlugin = strings.Replace(stagePlugin, `key: "rp-stages", name: "Stag
 const egressPlugin = `export const meta = {apiVersion: 1, key: "rp-egress", name: "Egress", version: "1.0.0", author: {name: "Test"}};
 export function egress() { return {action: "continue"}; }`
 
+const moderationEvidencePlugin = `export const meta = {apiVersion: 1, key: "content-moderation", name: "Moderation", version: "1.0.0", author: {name: "Test"}, configSchema: {type: "object", properties: {}}};
+export function ingress(ctx) {
+  ctx.config.evidence = {input: "System instructions:\\nAI pet persona\\n\\nUser message:\\nfeed the fish", originalRunes: 62};
+  return {action: "reject", code: "moderation.flagged", message: "Blocked"};
+}`
+
 func setupPlugins(t *testing.T, instances string) {
 	t.Helper()
 	require.NoError(t, i18n.Init())
-	for _, source := range []string{stagePlugin, optionalPlugin, egressPlugin} {
+	for _, source := range []string{stagePlugin, optionalPlugin, egressPlugin, moderationEvidencePlugin} {
 		plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
@@ -120,6 +126,24 @@ func stepOf(t *testing.T, steps []relaycommon.RequestPluginStep, instance, stage
 	}
 	t.Fatalf("no %s step of %s", stage, instance)
 	return relaycommon.RequestPluginStep{}
+}
+
+func TestModerationBlockedContentIsAdminOnly(t *testing.T) {
+	setupPlugins(t, `[{"id":"moderate","plugin":"content-moderation","enabled":true,"global":true,"config":{"recordBlockedContent":true}}]`)
+	c := newContext(`{"messages":[{"role":"user","content":"feed the fish"}]}`, "default")
+	_, _, apiErr := Ingress(c, types.RelayFormatOpenAI)
+	require.NotNil(t, apiErr)
+	evidence := ModerationEvidenceForLog(c)
+	require.Len(t, evidence, 1)
+	assert.Contains(t, evidence[0].Input[0], "System instructions:")
+	assert.Contains(t, evidence[0].Input[0], "feed the fish")
+	assert.Equal(t, len([]rune(evidence[0].Input[0])), evidence[0].OriginalRunes)
+
+	setInstances(t, `[{"id":"moderate","plugin":"content-moderation","enabled":true,"global":true,"config":{"recordBlockedContent":false}}]`)
+	c = newContext(`{"messages":[{"role":"user","content":"feed the fish"}]}`, "default")
+	_, _, apiErr = Ingress(c, types.RelayFormatOpenAI)
+	require.NotNil(t, apiErr)
+	assert.Empty(t, ModerationEvidenceForLog(c))
 }
 
 func TestPlanScopeOrder(t *testing.T) {

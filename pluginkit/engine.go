@@ -495,6 +495,11 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 	defer call.watchdog.stop()
 
 	value, err := instance.runtime.Call(hook, callArgs...)
+	if call.transform != nil && call.transform.ConfigAfter != nil {
+		if config, getErr := instance.runtime.Get(callArgs[0], "config"); getErr == nil {
+			_ = instance.runtime.ToGoInto(config, call.transform.ConfigAfter)
+		}
+	}
 	var interrupted *moejs.InterruptedError
 	var exception *moejs.Exception
 	if err == nil {

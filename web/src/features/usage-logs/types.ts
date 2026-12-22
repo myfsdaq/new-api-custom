@@ -203,6 +203,14 @@ export interface LogOtherData {
   admin_info?: {
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
+    moderation_evidence?: {
+      model?: string
+      input: string[]
+      original_runes: number
+      truncated?: boolean
+    }[]
+    client_ip?: string
+    user_agent?: string
     is_multi_key?: boolean
     multi_key_index?: number
     use_channel?: number[]

@@ -243,6 +243,7 @@ const sampleConfigPayload: RiskControlConfigPayload = {
         min_active_hours: 16,
         min_requests: 150,
         min_distinct_models: 5,
+        min_distinct_ips: 2,
       },
       policy_violation_burst: {
         enabled: true,

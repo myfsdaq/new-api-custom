@@ -53,6 +53,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -898,6 +899,45 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           </DetailSection>
         )}
+
+        {/* Content moderation evidence (admin only) */}
+        {props.isAdmin && adminInfo?.moderation_evidence?.length ? (
+          <DetailSection
+            icon={<AlertTriangle className='size-3.5' aria-hidden='true' />}
+            label={t('Blocked Content')}
+            variant='danger'
+          >
+            <div className='space-y-3'>
+              {adminInfo.moderation_evidence.map((evidence) => (
+                <div
+                  key={evidence.input.join('\n\n---\n\n')}
+                  className='space-y-1.5'
+                >
+                  <div className='flex items-center justify-between gap-2'>
+                    <Label className='text-xs'>
+                      {t('Submitted prompt and conversation')}
+                    </Label>
+                    <CopyButton
+                      value={evidence.input.join('\n\n---\n\n')}
+                      className='size-6'
+                      iconClassName='size-3'
+                    />
+                  </div>
+                  <pre className='bg-muted/40 max-h-80 overflow-auto rounded-md border p-3 font-mono text-xs break-words whitespace-pre-wrap'>
+                    {evidence.input.join('\n\n---\n\n')}
+                  </pre>
+                  {evidence.truncated ? (
+                    <p className='text-muted-foreground text-xs'>
+                      {t(
+                        'Content truncated; the original submission was longer.'
+                      )}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </DetailSection>
+        ) : null}
 
         {/* Reject reason (admin only) */}
         {props.isAdmin && adminInfo?.reject_reason && (

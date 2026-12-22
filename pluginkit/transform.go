@@ -177,6 +177,9 @@ type TransformContext struct {
 	Session  *TransformSession `json:"session,omitempty"`
 	Instance TransformInstance `json:"instance"`
 	Config   json.RawMessage   `json:"config"`
+	// ConfigAfter is a host-internal snapshot of the mutable JS config after a
+	// transform call. It is not a hook result and is never persisted as config.
+	ConfigAfter *map[string]any `json:"-"`
 	// Media gives the hook's utils the request's attachments; nil when the
 	// stage offers none.
 	Media MediaSource `json:"-"`

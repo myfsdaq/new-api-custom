@@ -18,6 +18,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var moderationEvidenceReader func(*gin.Context) any
+
+func RegisterModerationEvidenceReader(reader func(*gin.Context) any) {
+	moderationEvidenceReader = reader
+}
+
+func ReadModerationEvidence(ctx *gin.Context) any {
+	if moderationEvidenceReader == nil {
+		return nil
+	}
+	return moderationEvidenceReader(ctx)
+}
+
 // attachQuotaSaturationToOther nests a quota saturation marker under
 // other.admin_info.quota_saturation. Nesting under admin_info makes it
 // admin-only for free, since model.formatUserLogs strips the whole admin_info
@@ -70,6 +83,13 @@ func appendRequestPath(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other
 func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
 	if ctx == nil || other == nil {
 		return
+	}
+	if evidence := ReadModerationEvidence(ctx); evidence != nil {
+		other.SetAdmin("moderation_evidence", evidence)
+	}
+	if ctx.Request != nil {
+		other.SetAdmin("client_ip", ctx.ClientIP())
+		other.SetAdmin("user_agent", ctx.Request.UserAgent())
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
 	if relayInfo != nil {

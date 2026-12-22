@@ -41,13 +41,14 @@ func TestRiskControlProbingAndDistributionDetectors(t *testing.T) {
 	cfg.Rules.TinyProbeRatio.MinRatioPercent = 80
 	cfg.Rules.ErrorBurst.MinErrors = 5
 	cfg.Rules.ErrorBurst.MinErrorRatePercent = 60
-	cfg.Rules.MultiIP.MinDistinctIPs = 4
+	cfg.Rules.MultiIP.MinDistinctIPs = 2
 	cfg.Rules.MultiUA.MinDistinctUAs = 3
 	cfg.Rules.RelayProxy.MinRequests = 6
 	cfg.Rules.RelayProxy.MinDistinctModels = 3
 	cfg.Rules.SustainedRelay.MinActiveHours = 4
 	cfg.Rules.SustainedRelay.MinRequests = 6
 	cfg.Rules.SustainedRelay.MinDistinctModels = 3
+	cfg.WindowMinutes = 240
 	cfg.Rules.PolicyViolationBurst.MinViolations = 3
 	cfg.Rules.SameIPMultiAccount.MinDistinctUsers = 3
 	withRiskConfig(t, cfg)
@@ -84,7 +85,7 @@ func TestRiskControlProbingAndDistributionDetectors(t *testing.T) {
 		require.True(t, allowed)
 	}
 
-	// User 103: Single-IP upstream relay reseller (relay UA + sustained multi-hour + multi-model)
+	// User 103: Relay UA traffic exercises the independent relay signature rule.
 	for i := range 6 {
 		ts := baseTime.Unix() - int64(i)*3600
 		engine.observeLog(model.RiskLogObservation{
@@ -96,7 +97,7 @@ func TestRiskControlProbingAndDistributionDetectors(t *testing.T) {
 			ModelName:        fmt.Sprintf("claude-sonnet-%d", i%4),
 			PromptTokens:     1200,
 			CompletionTokens: 400,
-			ClientIP:         "203.0.113.9",
+			ClientIP:         fmt.Sprintf("203.0.113.%d", i%2+9),
 			UserAgent:        "new-api/1.0 (Go-http-client/2.0)",
 			Timestamp:        ts,
 		})
@@ -123,6 +124,15 @@ func TestRiskControlProbingAndDistributionDetectors(t *testing.T) {
 	// Users 201, 202, 203: Same-IP multi-account cluster
 	for i, uid := range []int{201, 202, 203} {
 		engine.checkAndObserveRequest(uid, fmt.Sprintf("farm-%d", i+1), common.RoleCommonUser, 20+i, "k", "203.0.113.77", "Mozilla/5.0", "/v1/chat/completions")
+	}
+
+	// User 105: Multi-IP shared token; UA is not a required distribution signal.
+	for i, ua := range []string{"omp/19.8.6", "omp/19.8.6"} {
+		engine.checkAndObserveRequest(105, "multi-ip", common.RoleCommonUser, 15, "shared", fmt.Sprintf("203.0.113.%d", 100+i), ua, "/v1/chat/completions")
+		engine.observeLog(model.RiskLogObservation{
+			UserId: 105, Username: "multi-ip", TokenId: 15, ModelName: fmt.Sprintf("gpt-%d", i),
+			ClientIP: fmt.Sprintf("203.0.113.%d", 100+i), UserAgent: ua, Timestamp: baseTime.Unix(),
+		})
 	}
 
 	// User 301: Legitimate coding user with single curl request (must not false-positive)
@@ -166,12 +176,16 @@ func TestRiskControlProbingAndDistributionDetectors(t *testing.T) {
 	assert.Equal(t, 4, sharer.Stats.DistinctIPs)
 	assert.Equal(t, 4, sharer.Stats.DistinctUAs)
 
-	// Verify single-IP relay reseller
+	// Verify relay-signature traffic.
 	reseller, ok := usersByID[103]
 	require.True(t, ok, "reseller should be flagged")
 	assert.True(t, hasTriggerRule(reseller.Triggers, risk_control_setting.RuleRelayProxy))
-	assert.True(t, hasTriggerRule(reseller.Triggers, risk_control_setting.RuleSustainedRelay))
 	assert.Contains(t, reseller.Categories, risk_control_setting.CategoryRelay)
+
+	// Verify multi-IP sharing without relying on User-Agent.
+	shared, ok := usersByID[105]
+	require.True(t, ok)
+	assert.True(t, hasTriggerRule(shared.Triggers, risk_control_setting.RuleMultiIP))
 
 	// Verify violation & error abuser
 	abuser, ok := usersByID[104]
@@ -195,6 +209,29 @@ func TestRiskControlProbingAndDistributionDetectors(t *testing.T) {
 	for _, u := range probeOnly.Users {
 		assert.Contains(t, u.Categories, risk_control_setting.CategoryProbe)
 	}
+}
+
+func TestRiskControlSustainedMultiIPWithoutUA(t *testing.T) {
+	cfg := risk_control_setting.DefaultConfig()
+	cfg.WindowMinutes = 240
+	cfg.Rules.SustainedRelay.MinActiveHours = 3
+	cfg.Rules.SustainedRelay.MinRequests = 6
+	cfg.Rules.SustainedRelay.MinDistinctModels = 3
+	withRiskConfig(t, cfg)
+	now := time.Unix(1_760_000_000, 0)
+	engine := newRiskControlEngine()
+	engine.nowFn = func() time.Time { return now }
+	for i := range 6 {
+		ts := now.Unix() - int64(i)*1800
+		engine.observeLog(model.RiskLogObservation{
+			UserId: 105, Username: "shared", TokenId: 15, ModelName: fmt.Sprintf("gpt-%d", i%3),
+			ClientIP: fmt.Sprintf("203.0.113.%d", i%2+9), UserAgent: "omp/19.8.6", Timestamp: ts,
+		})
+	}
+	overview, err := engine.buildOverview(context.Background(), RiskOverviewQuery{Hours: 24})
+	require.NoError(t, err)
+	require.Len(t, overview.Users, 1)
+	assert.True(t, hasTriggerRule(overview.Users[0].Triggers, risk_control_setting.RuleSustainedRelay), fmt.Sprintf("stats=%+v triggers=%+v", overview.Users[0].Stats, overview.Users[0].Triggers))
 }
 
 func TestRiskControlAutoEnforcementExemptionAndAdminImmunity(t *testing.T) {

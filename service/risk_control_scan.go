@@ -1136,9 +1136,31 @@ func applyLogToAgg(agg *riskCombinedAgg, log *model.Log, maxTiny int) {
 			agg.models[log.ModelName] = log.CreatedAt
 		}
 	}
-	if log.Ip != "" {
-		if log.CreatedAt > agg.ips[log.Ip] {
-			agg.ips[log.Ip] = log.CreatedAt
+	logNetwork := struct {
+		Admin struct {
+			ClientIP  string `json:"client_ip"`
+			UserAgent string `json:"user_agent"`
+		} `json:"admin_info"`
+	}{}
+	if log.Other != "" {
+		_ = common.UnmarshalJsonStr(log.Other, &logNetwork)
+	}
+	ip, ua := logNetwork.Admin.ClientIP, logNetwork.Admin.UserAgent
+	if ip == "" {
+		ip = log.Ip
+	}
+	if ip != "" {
+		if log.CreatedAt > agg.ips[ip] {
+			agg.ips[ip] = log.CreatedAt
+		}
+	}
+	if ua != "" {
+		ua = normalizeUserAgent(ua)
+		if log.CreatedAt > agg.uas[ua] {
+			agg.uas[ua] = log.CreatedAt
+		}
+		if matched, sig := risk_control_setting.MatchesRelayUserAgent(ua); matched && log.CreatedAt > agg.relayUAs[sig] {
+			agg.relayUAs[sig] = log.CreatedAt
 		}
 	}
 	agg.activeHours[log.CreatedAt/3600]++

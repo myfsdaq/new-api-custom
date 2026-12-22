@@ -101,6 +101,8 @@ type SustainedRelayRule struct {
 	MinActiveHours    int    `json:"min_active_hours"`
 	MinRequests       int    `json:"min_requests"`
 	MinDistinctModels int    `json:"min_distinct_models"`
+	// MinDistinctIPs measures source spread without trusting User-Agent.
+	MinDistinctIPs int `json:"min_distinct_ips"`
 }
 
 type PolicyViolationBurstRule struct {
@@ -198,7 +200,7 @@ func DefaultConfig() Config {
 				Enabled:        true,
 				Action:         ActionAlert,
 				Weight:         40,
-				MinDistinctIPs: 5,
+				MinDistinctIPs: 2,
 			},
 			MultiUA: MultiUARule{
 				Enabled:        true,
@@ -220,6 +222,7 @@ func DefaultConfig() Config {
 				MinActiveHours:    16,
 				MinRequests:       150,
 				MinDistinctModels: 5,
+				MinDistinctIPs:    2,
 			},
 			PolicyViolationBurst: PolicyViolationBurstRule{
 				Enabled:       true,
@@ -457,7 +460,8 @@ func NormalizeAndValidate(cfg Config) (Config, map[int]bool, error) {
 	}
 	if cfg.Rules.SustainedRelay.MinActiveHours < 2 || cfg.Rules.SustainedRelay.MinActiveHours > 168 ||
 		cfg.Rules.SustainedRelay.MinRequests < 5 || cfg.Rules.SustainedRelay.MinRequests > 10000000 ||
-		cfg.Rules.SustainedRelay.MinDistinctModels < 1 || cfg.Rules.SustainedRelay.MinDistinctModels > 1000 {
+		cfg.Rules.SustainedRelay.MinDistinctModels < 1 || cfg.Rules.SustainedRelay.MinDistinctModels > 1000 ||
+		cfg.Rules.SustainedRelay.MinDistinctIPs < 1 || cfg.Rules.SustainedRelay.MinDistinctIPs > 10000 {
 		return Config{}, nil, common.NewMessage("Rule threshold out of range")
 	}
 

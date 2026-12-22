@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
@@ -317,6 +318,44 @@ type Rejection struct {
 	Instance string `json:"instance"`
 	Code     string `json:"code"`
 	Message  string `json:"message"`
+	// Evidence is set by the host, never accepted from plugin output.
+	Evidence *ModeratedText `json:"-"`
+}
+
+// ModeratedText records the text the moderation API checked, when an instance
+// enables evidence for administrators. The bounded snapshot is not public: the
+// host stores it in the admin-only audit of the error log.
+type ModeratedText struct {
+	Model         string   `json:"model,omitempty"`
+	Input         []string `json:"input"`
+	OriginalRunes int      `json:"original_runes"`
+	Truncated     bool     `json:"truncated,omitempty"`
+}
+
+// moderationEvidence reads only the in-memory evidence the content-moderation
+// plugin set after a confirmed match. It is never accepted as a result field.
+func moderationEvidenceFromSnapshot(config map[string]any) *ModeratedText {
+	if enabled, ok := config["recordBlockedContent"].(bool); ok && !enabled {
+		return nil
+	}
+	evidence, ok := config["evidence"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	text, _ := evidence["input"].(string)
+	if text == "" {
+		return nil
+	}
+	original := utf8.RuneCountInString(text)
+	if value, ok := evidence["originalRunes"].(float64); ok && int(value) > original {
+		original = int(value)
+	}
+	runes := []rune(text)
+	truncated := len(runes) > moderationEvidenceRunes
+	if truncated {
+		runes = runes[:moderationEvidenceRunes]
+	}
+	return &ModeratedText{Input: []string{string(runes)}, OriginalRunes: original, Truncated: truncated}
 }
 
 type Failure struct {
@@ -410,7 +449,7 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			outcome.Steps = append(outcome.Steps, step)
 			next.record.Rejected = &relaycommon.RequestPluginRejected{Code: next.reject.Code}
 			outcome.Record = append(outcome.Record, next.record)
-			outcome.Rejected = &Rejection{Instance: instance.ID, Code: next.reject.Code, Message: next.reject.Message}
+			outcome.Rejected = &Rejection{Instance: instance.ID, Code: next.reject.Code, Message: next.reject.Message, Evidence: next.evidence}
 			return outcome
 		}
 		step.Action, step.Effects = "continue", next.effects
@@ -436,6 +475,7 @@ type change struct {
 	effects   int
 	findings  []jsplugin.TransformFinding
 	reject    *jsplugin.TransformResult
+	evidence  *ModeratedText
 	record    relaycommon.RequestPluginRecord
 }
 
@@ -463,7 +503,8 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		hookCtx = jsplugin.WithFetcher(ctx, service.RequestPluginFetcher(plugin, instance.Config))
 	}
 	attachments := newCallMedia(&p.media, view, media, call.form)
-	result, err := plugin.CallTransform(hookCtx, jsplugin.TransformContext{
+	var configAfter map[string]any
+	transformContext := jsplugin.TransformContext{
 		Stage:         call.Stage,
 		Format:        call.Format,
 		Path:          call.Path,
@@ -478,7 +519,11 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		// Saving the instance validated its config and applied the defaults.
 		Config: instance.Config,
 		Media:  attachments,
-	}, request)
+	}
+	if instance.Plugin == "content-moderation" {
+		transformContext.ConfigAfter = &configAfter
+	}
+	result, err := plugin.CallTransform(hookCtx, transformContext, request)
 	if err != nil {
 		class := jsplugin.TransformErrorFailed
 		var transformErr *jsplugin.TransformError
@@ -488,7 +533,7 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		return change{}, class, err
 	}
 
-	next := change{body: body, findings: result.Findings}
+	next := change{body: body, findings: result.Findings, evidence: moderationEvidenceFromSnapshot(configAfter)}
 	for _, finding := range result.Findings {
 		next.record.Findings = append(next.record.Findings, relaycommon.RequestPluginCount{Category: finding.Category, Count: finding.Count})
 	}

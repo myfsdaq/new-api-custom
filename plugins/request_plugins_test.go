@@ -642,9 +642,10 @@ func TestContentModerationPlugin(t *testing.T) {
 		require.Len(t, calls, 1)
 		assert.Equal(t, map[string]any{"input": "second\nquestion", "model": "omni-moderation-latest"}, calls[0].Body)
 	})
-	t.Run("scenario categories reject translation tavern and ai-bot", func(t *testing.T) {
-		for _, category := range []string{"translation", "tavern", "ai-bot"} {
-			config := map[string]any{"categories": []string{"translation", "tavern", "ai-bot"}}
+	t.Run("scenario categories reject translation tavern ai-bot ai-pet and ai-live", func(t *testing.T) {
+		scenarios := []string{"translation", "tavern", "ai-bot", "ai-pet", "ai-live"}
+		for _, category := range scenarios {
+			config := map[string]any{"categories": scenarios}
 			result, _, err := runModeration(t, config, "openai", "/v1/chat/completions", chat, http.StatusOK, moderationResult(map[string]bool{category: true}))
 			require.NoError(t, err, category)
 			assert.Equal(t, "reject", result.Action, category)

@@ -928,15 +928,15 @@ func evaluateRiskRules(cfg risk_control_setting.Config, m riskEvalMetrics, isTok
 
 	sustainedReqs := max(m.SustainedRequests, m.Requests)
 	sustainedModels := max(m.SustainedModels, m.DistinctModels)
-	if r := cfg.Rules.SustainedRelay; r.Enabled && m.ActiveHours >= r.MinActiveHours && sustainedReqs >= r.MinRequests && sustainedModels >= r.MinDistinctModels {
+	if r := cfg.Rules.SustainedRelay; r.Enabled && m.ActiveHours >= r.MinActiveHours && sustainedReqs >= r.MinRequests && sustainedModels >= r.MinDistinctModels && m.DistinctIPs >= r.MinDistinctIPs {
 		addTrigger(
 			risk_control_setting.RuleSustainedRelay,
 			risk_control_setting.CategoryRelay,
 			r.Action,
 			r.Weight,
-			fmt.Sprintf("%dh / %d reqs / %d models", m.ActiveHours, sustainedReqs, sustainedModels),
-			fmt.Sprintf(">=%dh, >=%d reqs, >=%d models", r.MinActiveHours, r.MinRequests, r.MinDistinctModels),
-			fmt.Sprintf("Active across %d hours with %d requests and %d models", m.ActiveHours, sustainedReqs, sustainedModels),
+			fmt.Sprintf("%dh / %d IPs / %d reqs / %d models", m.ActiveHours, m.DistinctIPs, sustainedReqs, sustainedModels),
+			fmt.Sprintf(">=%dh, >=%d IPs, >=%d reqs, >=%d models", r.MinActiveHours, r.MinDistinctIPs, r.MinRequests, r.MinDistinctModels),
+			fmt.Sprintf("Active across %d hours from %d IPs with %d requests and %d models", m.ActiveHours, m.DistinctIPs, sustainedReqs, sustainedModels),
 		)
 	}
 

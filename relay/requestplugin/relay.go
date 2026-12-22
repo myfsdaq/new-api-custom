@@ -477,6 +477,68 @@ func auditSteps(outcome Outcome) []relaycommon.RequestPluginStep {
 	return steps
 }
 
+const moderationEvidenceRunes = 32000
+const contextKeyModerationEvidence = "request_plugin_moderation_evidence"
+
+type moderationEvidenceState struct {
+	items []ModeratedText
+}
+
+func evidenceState(c *gin.Context) *moderationEvidenceState {
+	if value, exists := c.Get(contextKeyModerationEvidence); exists {
+		state, _ := value.(*moderationEvidenceState)
+		return state
+	}
+	state := &moderationEvidenceState{}
+	c.Set(contextKeyModerationEvidence, state)
+	return state
+}
+
+// ModerationEvidenceForLog is a copy of the evidence a content-moderation
+// rejection produced, for other.admin_info. Successful requests never record
+// their prompt text.
+func ModerationEvidenceForLog(c *gin.Context) []ModeratedText {
+	if c == nil {
+		return nil
+	}
+	value, exists := c.Get(contextKeyModerationEvidence)
+	if !exists {
+		return nil
+	}
+	state, _ := value.(*moderationEvidenceState)
+	if state == nil || len(state.items) == 0 {
+		return nil
+	}
+	return slices.Clone(state.items)
+}
+
+func appendModerationEvidence(c *gin.Context, rejected *Rejection) {
+	if c == nil || rejected == nil || rejected.Evidence == nil {
+		return
+	}
+	evidence := *rejected.Evidence
+	if len(evidence.Input) == 0 || evidence.OriginalRunes == 0 {
+		return
+	}
+	state := evidenceState(c)
+	for i, existing := range state.items {
+		if existing.Model == evidence.Model && slices.Equal(existing.Input, evidence.Input) && existing.Truncated == evidence.Truncated {
+			state.items[i] = evidence
+			return
+		}
+	}
+	if len(state.items) >= 4 {
+		state.items = state.items[1:]
+	}
+	state.items = append(state.items, evidence)
+}
+
+func init() {
+	service.RegisterModerationEvidenceReader(func(ctx *gin.Context) any {
+		return ModerationEvidenceForLog(ctx)
+	})
+}
+
 // settle logs the failed steps and turns a rejection or a failure that stops
 // the request into the client error. Neither the log nor a failure carries plugin text;
 // a rejection shows the plugin's message.
@@ -487,6 +549,7 @@ func settle(c *gin.Context, outcome Outcome) *types.NewAPIError {
 		}
 	}
 	if rejected := outcome.Rejected; rejected != nil {
+		appendModerationEvidence(c, rejected)
 		service.RequestPolicy(c).AddEvent(service.PolicyEvent{ErrorCode: string(types.ErrorCodeRequestRejected), ErrorSource: "local", Decision: service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "plugin"}, Health: "unchanged"})
 		if c != nil {
 			ip, ua := "", ""

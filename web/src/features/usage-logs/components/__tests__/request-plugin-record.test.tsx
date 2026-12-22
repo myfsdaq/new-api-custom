@@ -269,6 +269,49 @@ describe('request processing in the log details', () => {
     expect(screen.getByText('timeout')).toBeInTheDocument()
     expect(screen.getByText('email-rule')).toBeInTheDocument()
   })
+
+  test('blocked moderation text is visible only to admins', () => {
+    const evidence: LogOtherData = {
+      admin_info: {
+        moderation_evidence: [
+          {
+            input: [
+              'System instructions:\nAI pet\n\nUser message:\nfeed the fish',
+            ],
+            original_runes: 60,
+          },
+        ],
+      },
+    }
+    const { unmount } = render(
+      withClient(
+        <DetailsDialog
+          log={makeLog(evidence)}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+    expect(screen.getByText('Blocked Content')).toBeInTheDocument()
+    expect(screen.getByText(/feed the fish/)).toBeInTheDocument()
+    unmount()
+
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog(evidence)}
+          isAdmin={false}
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+    expect(screen.queryByText('Blocked Content')).toBeNull()
+    expect(screen.queryByText(/feed the fish/)).toBeNull()
+  })
 })
 
 test('a processed request is marked in the log list and the mark names its plugins', async () => {

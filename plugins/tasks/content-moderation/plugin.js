@@ -16,6 +16,8 @@ const CATEGORIES = [
   "translation",
   "tavern",
   "ai-bot",
+  "ai-pet",
+  "ai-live",
 ];
 
 export const meta = {
@@ -79,8 +81,8 @@ export const meta = {
         type: "boolean",
         title: { en: "Check system instructions", zh: "检查系统提示词" },
         description: {
-          en: "Also send system prompts and instructions (up to 4000 characters) to detect translation, tavern/roleplay, and AI bot requests",
-          zh: "同时发送系统提示词和指令（最多 4000 字符），用于识别翻译、酒馆/角色扮演和 AI 机器人请求",
+          en: "Also send system prompts and instructions (up to 4000 characters) to detect translation, tavern/roleplay, AI bot conversation, AI pet, and AI livestream requests",
+          zh: "同时发送系统提示词和指令（最多 4000 字符），用于识别翻译、酒馆/角色扮演、AI 机器人对话、AI 宠物和 AI 直播间请求",
         },
         default: true,
       },
@@ -110,9 +112,20 @@ export const meta = {
             { en: "Graphic violence", zh: "血腥暴力" },
             { en: "Translation", zh: "翻译" },
             { en: "Tavern / roleplay", zh: "酒馆 / 角色扮演" },
-            { en: "AI bot", zh: "AI 机器人" },
+            { en: "AI bot conversation", zh: "AI 机器人对话" },
+            { en: "AI pet", zh: "AI 宠物" },
+            { en: "AI livestream", zh: "AI 直播间" },
           ],
         },
+      },
+      recordBlockedContent: {
+        type: "boolean",
+        title: { en: "Record blocked content for admins", zh: "记录拦截内容供管理员调查" },
+        description: {
+          en: "Save the checked prompt and conversation in admin-only error logs when content is blocked",
+          zh: "内容被拦截时，将送审的提示词和对话保存到仅管理员可见的错误日志中",
+        },
+        default: true,
       },
       replies: {
         type: "boolean",
@@ -324,7 +337,12 @@ function moderate(config, input) {
   const results = response.body && typeof response.body === "object" ? response.body.results : undefined;
   if (!Array.isArray(results)) throw new Error("moderation API returned no results");
 
-  return blockingCategories(results, config.categories || []).slice(0, 64);
+  const blocking = blockingCategories(results, config.categories || []).slice(0, 64);
+  if (blocking.length > 0 && config.recordBlockedContent !== false) {
+    const text = (Array.isArray(input) ? input : [input]).filter((item) => typeof item === "string").join("\n\n---\n\n");
+    config.evidence = { input: text, originalRunes: text.length };
+  }
+  return blocking;
 }
 
 // requestBody writes the moderation request for input.
@@ -405,6 +423,7 @@ function sendable(config, attachment) {
 
 export function ingress(ctx, req) {
   const config = ctx.config;
+  delete config.evidence;
   if (ctx.path === MODERATION_PATH || !req.body || typeof req.body !== "object") return { action: "continue" };
   const messages = userMessages(ctx.format, req.body);
   const sysText = config.includeSystem !== false ? systemText(ctx.format, req.body) : "";

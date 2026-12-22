@@ -800,6 +800,23 @@ export function RiskRulesPanel(props: RiskRulesPanelProps) {
                 }))
               }
             />
+            <NumberField
+              label={t('Min distinct IPs')}
+              value={draft.rules.sustained_relay.min_distinct_ips}
+              disabled={disabled}
+              onChange={(v) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  rules: {
+                    ...prev.rules,
+                    sustained_relay: {
+                      ...prev.rules.sustained_relay,
+                      min_distinct_ips: v,
+                    },
+                  },
+                }))
+              }
+            />
           </RuleRow>
 
           <RuleRow

@@ -227,6 +227,7 @@ export interface RiskControlRulesConfig {
     min_active_hours: number
     min_requests: number
     min_distinct_models: number
+    min_distinct_ips: number
   }
   policy_violation_burst: {
     enabled: boolean
