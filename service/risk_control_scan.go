@@ -739,6 +739,7 @@ func (e *riskControlEngine) executeAdminAction(c *gin.Context, actorRole int, re
 		username := lookupRiskUsername(req.UserID)
 		e.mu.Lock()
 		delete(e.userBlocks, req.UserID)
+		e.resetUserStatsLocked(req.UserID, now)
 		e.appendEventLocked(RiskEvent{
 			Timestamp:  now,
 			TargetType: "user",
@@ -830,6 +831,7 @@ func (e *riskControlEngine) executeAdminAction(c *gin.Context, actorRole int, re
 			uid, uname, tname = b.UserID, b.Username, b.TokenName
 		}
 		delete(e.tokenBlocks, req.TokenID)
+		e.resetTokenStatsLocked(req.TokenID, now)
 		e.appendEventLocked(RiskEvent{
 			Timestamp:  now,
 			TargetType: "token",
@@ -926,6 +928,9 @@ func (e *riskControlEngine) executeAdminAction(c *gin.Context, actorRole int, re
 		}
 		e.mu.Lock()
 		delete(e.userBlocks, user.Id)
+		if req.Action == "enable_user" {
+			e.resetUserStatsLocked(user.Id, now)
+		}
 		e.appendEventLocked(RiskEvent{
 			Timestamp:  now,
 			TargetType: "user",

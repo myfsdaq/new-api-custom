@@ -322,6 +322,66 @@ func TestRiskControlAutoEnforcementExemptionAndAdminImmunity(t *testing.T) {
 	}
 }
 
+func TestRiskControlUnblockRestartsAllMetrics(t *testing.T) {
+	cfg := risk_control_setting.DefaultConfig()
+	cfg.WindowMinutes = 240
+	cfg.TempBlockMinutes = 1
+	cfg.Rules.MultiIP.MinDistinctIPs = 3
+	cfg.Rules.MultiIP.Action = risk_control_setting.ActionTempBlock
+	cfg.Rules.MultiUA.MinDistinctUAs = 3
+	cfg.Rules.MultiUA.Action = risk_control_setting.ActionAlert
+	cfg.Rules.RelayProxy.MinRequests = 2
+	cfg.Rules.RelayProxy.MinDistinctModels = 2
+	cfg.Rules.RelayProxy.Action = risk_control_setting.ActionAlert
+	withRiskConfig(t, cfg)
+
+	now := time.Unix(1_760_200_000, 0)
+	engine := newRiskControlEngine()
+	engine.nowFn = func() time.Time { return now }
+	for i := range 3 {
+		allowed, _ := engine.checkAndObserveRequest(60, "fresh", common.RoleCommonUser, 600, "fresh-key", fmt.Sprintf("203.0.113.%d", i+1), fmt.Sprintf("client-%d", i), "/v1/chat/completions")
+		if i < 2 {
+			assert.True(t, allowed)
+		} else {
+			assert.False(t, allowed, "IPs before unblock: %#v", engine.users[60].ipSeen)
+		}
+		engine.observeLog(model.RiskLogObservation{
+			UserId: 60, Username: "fresh", TokenId: 600, ModelName: fmt.Sprintf("model-%d", i),
+			ClientIP: fmt.Sprintf("203.0.113.%d", i+1), UserAgent: fmt.Sprintf("client-%d", i), Timestamp: now.Unix(),
+		})
+	}
+
+	now = now.Add(2 * time.Minute)
+	allowed, block := engine.checkAndObserveRequest(60, "fresh", common.RoleCommonUser, 600, "fresh-key", "203.0.113.1", "client-0", "/v1/chat/completions")
+	assert.True(t, allowed)
+	assert.Nil(t, block)
+	engine.mu.Lock()
+	win := engine.users[60]
+	assert.Len(t, win.ipSeen, 1)
+	assert.Len(t, win.uaSeen, 1)
+	assert.Empty(t, win.modelSeen)
+	engine.mu.Unlock()
+	require.NoError(t, engine.executeAdminAction(nil, common.RoleAdminUser, RiskActionRequest{Action: "unblock_user", UserID: 60}))
+
+	now = now.Add(time.Second)
+	allowed, _ = engine.checkAndObserveRequest(60, "fresh", common.RoleCommonUser, 600, "fresh-key", "203.0.113.2", "client-1", "/v1/chat/completions")
+	assert.True(t, allowed)
+	now = now.Add(time.Second)
+	allowed, _ = engine.checkAndObserveRequest(60, "fresh", common.RoleCommonUser, 600, "fresh-key", "203.0.113.3", "client-2", "/v1/chat/completions")
+	assert.True(t, allowed)
+	now = now.Add(time.Second)
+	allowed, _ = engine.checkAndObserveRequest(60, "fresh", common.RoleCommonUser, 600, "fresh-key", "203.0.113.4", "client-3", "/v1/chat/completions")
+	assert.False(t, allowed, "IPs after unblock: %#v", engine.users[60].ipSeen)
+	now = now.Add(2 * time.Minute)
+	engine.tokenBlocks[600] = &RiskTempBlock{TargetType: "token", TargetID: 600, ExpiresAt: now.Unix() + 60}
+	require.NoError(t, engine.executeAdminAction(nil, common.RoleAdminUser, RiskActionRequest{Action: "unblock_user", UserID: 60}))
+	require.NoError(t, engine.executeAdminAction(nil, common.RoleAdminUser, RiskActionRequest{Action: "unblock_token", TokenID: 600}))
+	assert.Equal(t, now.Unix(), engine.dismissedUsers[60])
+	assert.Equal(t, now.Unix(), engine.dismissedTokens[600])
+	assert.NotContains(t, engine.users, 60)
+	assert.NotContains(t, engine.tokens, 600)
+}
+
 func TestRiskControlConfigValidation(t *testing.T) {
 	cfg := risk_control_setting.DefaultConfig()
 	normalized, exempt, err := risk_control_setting.NormalizeAndValidate(cfg)

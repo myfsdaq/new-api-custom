@@ -476,6 +476,9 @@ func UpdateToken(c *gin.Context) {
 		return
 	}
 	params["name"] = cleanToken.Name
+	if previous.Status == common.TokenStatusDisabled && cleanToken.Status == common.TokenStatusEnabled {
+		service.ResetRiskTokenStats(cleanToken.Id)
+	}
 	if statusOnly != "" {
 		params["from"], params["to"] = previous.Status, cleanToken.Status
 	} else {

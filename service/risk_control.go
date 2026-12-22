@@ -270,16 +270,23 @@ func (e *riskControlEngine) checkAndObserveRequest(userID int, username string, 
 
 	// Admins/root are never blocked by temporary blocks.
 	if userRole < common.RoleAdminUser {
+		userBlocked, tokenBlocked := e.userBlocks[userID] != nil, e.tokenBlocks[tokenID] != nil
 		if block := e.activeBlockLocked(e.userBlocks, userID, now); block != nil {
 			copied := *block
 			e.mu.Unlock()
 			return false, &copied
+		}
+		if userBlocked {
+			e.resetUserStatsLocked(userID, now)
 		}
 		if tokenID > 0 {
 			if block := e.activeBlockLocked(e.tokenBlocks, tokenID, now); block != nil {
 				copied := *block
 				e.mu.Unlock()
 				return false, &copied
+			}
+			if tokenBlocked {
+				e.resetTokenStatsLocked(tokenID, now)
 			}
 		}
 	}
@@ -641,6 +648,9 @@ func (e *riskControlEngine) evaluateRealtimeLocked(cfg risk_control_setting.Conf
 		switch tr.Action {
 		case risk_control_setting.ActionTempBlock:
 			expiresAt := now + int64(cfg.TempBlockMinutes)*60
+			if existing := e.userBlocks[win.userID]; existing != nil && existing.ExpiresAt > now {
+				continue
+			}
 			e.userBlocks[win.userID] = &RiskTempBlock{
 				TargetType: "user",
 				TargetID:   win.userID,
@@ -1005,6 +1015,38 @@ func evaluateRiskRules(cfg risk_control_setting.Config, m riskEvalMetrics, isTok
 	return score, level, categories, triggers
 }
 
+func (e *riskControlEngine) resetUserStatsLocked(userID int, now int64) {
+	delete(e.users, userID)
+	e.dismissedUsers[userID] = now
+	for key := range e.cooldowns {
+		if strings.HasPrefix(key, fmt.Sprintf("user:%d:", userID)) {
+			delete(e.cooldowns, key)
+		}
+	}
+}
+
+func (e *riskControlEngine) resetTokenStatsLocked(tokenID int, now int64) {
+	delete(e.tokens, tokenID)
+	e.dismissedTokens[tokenID] = now
+	for key := range e.cooldowns {
+		if strings.HasPrefix(key, fmt.Sprintf("token:%d:", tokenID)) {
+			delete(e.cooldowns, key)
+		}
+	}
+}
+
+// ResetRiskTokenStats starts fresh risk observations when a disabled token is
+// enabled again through token management.
+func ResetRiskTokenStats(tokenID int) {
+	if tokenID <= 0 {
+		return
+	}
+	e := defaultRiskEngine
+	e.mu.Lock()
+	e.resetTokenStatsLocked(tokenID, e.nowUnix())
+	e.mu.Unlock()
+}
+
 func (e *riskControlEngine) activeBlockLocked(blocks map[int]*RiskTempBlock, id int, now int64) *RiskTempBlock {
 	block, ok := blocks[id]
 	if !ok || block == nil {
@@ -1100,11 +1142,13 @@ func (e *riskControlEngine) maybeCleanupLocked(now int64, windowSec int64) {
 	for id, block := range e.userBlocks {
 		if block.ExpiresAt <= now {
 			delete(e.userBlocks, id)
+			e.resetUserStatsLocked(id, now)
 		}
 	}
 	for id, block := range e.tokenBlocks {
 		if block.ExpiresAt <= now {
 			delete(e.tokenBlocks, id)
+			e.resetTokenStatsLocked(id, now)
 		}
 	}
 	for k, ts := range e.cooldowns {
