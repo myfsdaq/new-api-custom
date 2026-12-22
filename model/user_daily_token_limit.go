@@ -15,9 +15,10 @@ import (
 
 var dailyTokenState = struct {
 	sync.Mutex
-	date  string
-	users map[int]int64
-	site  int64
+	date   string
+	loaded bool
+	users  map[int]int64
+	site   int64
 }{users: make(map[int]int64)}
 
 func dailyTokenDate() string { return time.Now().Format("2006-01-02") }
@@ -28,12 +29,63 @@ func dailyUserTokenKey(date string, userId int) string {
 
 const dailySiteTokenKey = "siteDailyTokenLimit:"
 
-func resetDailyTokenStateLocked(date string) {
-	if dailyTokenState.date != date {
-		dailyTokenState.date = date
-		dailyTokenState.users = make(map[int]int64)
-		dailyTokenState.site = 0
+func ensureDailyTokenStateLocked(now time.Time) {
+	date := now.Format("2006-01-02")
+	if dailyTokenState.loaded && dailyTokenState.date == date {
+		return
 	}
+	needLoad := !dailyTokenState.loaded && LOG_DB != nil
+	dailyTokenState.date = date
+	dailyTokenState.users = make(map[int]int64)
+	dailyTokenState.site = 0
+	dailyTokenState.loaded = true
+	if !needLoad {
+		return
+	}
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	dayEnd := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location()).Unix()
+	var rows []struct {
+		UserId           int
+		PromptTokens     int64
+		CompletionTokens int64
+	}
+	err := LOG_DB.Model(&Log{}).
+		Select("user_id, COALESCE(sum(prompt_tokens), 0) AS prompt_tokens, COALESCE(sum(completion_tokens), 0) AS completion_tokens").
+		Where("type = ? AND created_at >= ? AND created_at < ?", LogTypeConsume, dayStart, dayEnd).
+		Group("user_id").
+		Scan(&rows).Error
+	if err != nil {
+		common.SysError(common.LogText("failed to load daily token usage for %s: %v", date, err))
+		return
+	}
+	for _, row := range rows {
+		tokens := int64(0)
+		if row.PromptTokens > 0 {
+			tokens = row.PromptTokens
+		}
+		if row.CompletionTokens > 0 {
+			tokens = addDailyTokens(tokens, row.CompletionTokens)
+		}
+		if tokens <= 0 {
+			continue
+		}
+		if row.UserId > 0 {
+			dailyTokenState.users[row.UserId] = addDailyTokens(dailyTokenState.users[row.UserId], tokens)
+		}
+		dailyTokenState.site = addDailyTokens(dailyTokenState.site, tokens)
+	}
+	common.SysLog(common.LogText("loaded daily token usage for %s: %d users, %d total tokens", date, len(dailyTokenState.users), dailyTokenState.site))
+}
+
+// LoadDailyTokenUsage backfills today's in-memory daily token counters from
+// consume logs when Redis is disabled so restarts do not reset limits.
+func LoadDailyTokenUsage() {
+	if common.RedisEnabled || (!common.UserDailyTokenLimitEnabled && !common.SiteDailyTokenLimitEnabled) {
+		return
+	}
+	dailyTokenState.Lock()
+	defer dailyTokenState.Unlock()
+	ensureDailyTokenStateLocked(time.Now())
 }
 
 func addDailyTokens(current int64, tokens int64) int64 {
@@ -72,7 +124,7 @@ func currentDailyTokens(userId int) (int64, int64, error) {
 	}
 	dailyTokenState.Lock()
 	defer dailyTokenState.Unlock()
-	resetDailyTokenStateLocked(date)
+	ensureDailyTokenStateLocked(time.Now())
 	return dailyTokenState.users[userId], dailyTokenState.site, nil
 }
 
@@ -135,7 +187,7 @@ func recordDailyTokenUsage(userId int, promptTokens int, completionTokens int) {
 	}
 	dailyTokenState.Lock()
 	defer dailyTokenState.Unlock()
-	resetDailyTokenStateLocked(date)
+	ensureDailyTokenStateLocked(time.Now())
 	if common.UserDailyTokenLimitEnabled && userId > 0 {
 		dailyTokenState.users[userId] = addDailyTokens(dailyTokenState.users[userId], tokens)
 	}

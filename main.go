@@ -237,6 +237,9 @@ func main() {
 		port = strconv.Itoa(*common.Port)
 	}
 
+	// Backfill in-memory daily token limits before accepting requests when Redis is off.
+	model.LoadDailyTokenUsage()
+
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(host, port),
 		Handler: server,
