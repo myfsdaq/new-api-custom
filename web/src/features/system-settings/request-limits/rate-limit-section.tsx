@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Code2, Palette } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   SettingsForm,
@@ -45,6 +46,8 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { createModelTokenLimitsSchema } from './lib/model-token-limits'
+import { ModelTokenLimits } from './model-token-limits'
 import { RateLimitVisualEditor } from './rate-limit-visual-editor'
 
 const isValidJSON = (value: string | undefined) => {
@@ -86,9 +89,12 @@ const createRateLimitSchema = (t: (key: string) => string) =>
     UserDailyTokenLimitExemptions: z.string().optional(),
     SiteDailyTokenLimitEnabled: z.boolean(),
     SiteDailyTokenLimit: z.number().min(1).max(1000000000000),
+    SiteModelTokenLimits: createModelTokenLimitsSchema(t),
   })
 
-type RateLimitFormValues = z.infer<ReturnType<typeof createRateLimitSchema>>
+export type RateLimitFormValues = z.infer<
+  ReturnType<typeof createRateLimitSchema>
+>
 
 type RateLimitSectionProps = {
   defaultValues: RateLimitFormValues
@@ -104,22 +110,36 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   const form = useForm<RateLimitFormValues>({
     resolver: zodResolver(rateLimitSchema),
     mode: 'onChange', // Enable real-time validation
-    defaultValues,
+    values: defaultValues,
   })
 
-  useEffect(() => {
-    form.reset(defaultValues)
-  }, [defaultValues, form])
-
   const onSubmit = async (values: RateLimitFormValues) => {
-    const updates = Object.entries(values).filter(
-      ([key, value]) =>
-        value !== defaultValues[key as keyof RateLimitFormValues]
-    )
-
-    for (const [key, value] of updates) {
-      await updateOption.mutateAsync({ key, value: value ?? '' })
+    const saved = form.formState.defaultValues
+    for (const [key, value] of Object.entries(values)) {
+      const previous = saved?.[key as keyof RateLimitFormValues]
+      const next = Array.isArray(value) ? JSON.stringify(value) : value
+      if (
+        next === (Array.isArray(previous) ? JSON.stringify(previous) : previous)
+      ) {
+        continue
+      }
+      try {
+        await updateOption.mutateAsync({ key, value: next ?? '' })
+      } catch (error) {
+        // useUpdateOption reports the failure. Keep the draft for a retry.
+        if (key === 'SiteModelTokenLimits') {
+          form.setError(key, {
+            type: 'server',
+            message: getServerErrorMessage(
+              error,
+              t('Invalid model token limits')
+            ),
+          })
+        }
+        return
+      }
     }
+    form.reset(values)
   }
 
   return (
@@ -128,7 +148,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={form.formState.isSubmitting}
             saveLabel='Save rate limits'
           />
           <FormField
@@ -348,6 +368,8 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
               </FormItem>
             )}
           />
+
+          <ModelTokenLimits />
 
           <div className='grid gap-4 md:grid-cols-3'>
             <FormField

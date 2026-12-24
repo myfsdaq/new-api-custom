@@ -415,6 +415,7 @@ export type SecuritySettings = {
   UserDailyTokenLimitExemptions: string
   SiteDailyTokenLimitEnabled: boolean
   SiteDailyTokenLimit: number
+  SiteModelTokenLimits: { model: string; limit: number }[]
   ClientRestrictionEnabled: boolean
   ClientRestrictionMode: 'block' | 'allow'
   ClientRestrictionPresets: string

@@ -46,6 +46,7 @@ const SECURITY_SECTIONS = [
           UserDailyTokenLimitExemptions: settings.UserDailyTokenLimitExemptions,
           SiteDailyTokenLimitEnabled: settings.SiteDailyTokenLimitEnabled,
           SiteDailyTokenLimit: settings.SiteDailyTokenLimit,
+          SiteModelTokenLimits: settings.SiteModelTokenLimits,
         }}
       />
     ),

@@ -57,6 +57,8 @@ func InitOptionMap() {
 	common.OptionMap["UserDailyTokenLimitExemptions"] = common.UserDailyTokenLimitExemptions
 	common.OptionMap["SiteDailyTokenLimitEnabled"] = strconv.FormatBool(common.SiteDailyTokenLimitEnabled)
 	common.OptionMap["SiteDailyTokenLimit"] = strconv.FormatInt(common.SiteDailyTokenLimit, 10)
+	common.OptionMap[siteModelTokenLimitsOption] = "[]"
+	siteModelTokenLimits.Store(nil)
 	common.OptionMap["ClientRestrictionEnabled"] = strconv.FormatBool(common.ClientRestrictionEnabled)
 	common.OptionMap["ClientRestrictionMode"] = common.ClientRestrictionMode
 	common.OptionMap["ClientRestrictionPresets"] = common.ClientRestrictionPresets
@@ -311,6 +313,10 @@ func validateOptionValue(key string, value string) error {
 	if key == "UserConcurrencyLimitExemptions" {
 		return common.ValidateUserConcurrencyLimitExemptions(value)
 	}
+	if key == siteModelTokenLimitsOption {
+		_, err := parseSiteModelTokenLimits(value)
+		return err
+	}
 	if key == "UserDailyTokenLimit" || key == "SiteDailyTokenLimit" {
 		intValue, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || intValue < 1 || intValue > 1000000000000 {
@@ -336,6 +342,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == siteModelTokenLimitsOption {
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
@@ -442,6 +451,13 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	if key == siteModelTokenLimitsOption {
+		limits, err := parseSiteModelTokenLimits(value)
+		if err != nil {
+			return err
+		}
+		siteModelTokenLimits.Store(&limits)
+	}
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理

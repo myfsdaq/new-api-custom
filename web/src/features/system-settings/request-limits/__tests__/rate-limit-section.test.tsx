@@ -32,6 +32,8 @@ import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
+import { getOptionValue } from '../../hooks/use-system-options'
+import { createModelTokenLimitsSchema } from '../lib/model-token-limits'
 import { RateLimitSection } from '../rate-limit-section'
 
 const defaults = {
@@ -48,11 +50,12 @@ const defaults = {
   UserDailyTokenLimitExemptions: '',
   SiteDailyTokenLimitEnabled: false,
   SiteDailyTokenLimit: 10000000,
+  SiteModelTokenLimits: [],
 }
 
 let testI18n: i18n
 
-function Fixture() {
+function Fixture(props: { limits?: string }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [client] = useState(
     () => new QueryClient({ defaultOptions: { mutations: { retry: false } } })
@@ -62,15 +65,24 @@ function Fixture() {
       <QueryClientProvider client={client}>
         <div ref={setContainer} />
         <SettingsPageProvider actionsContainer={container}>
-          <RateLimitSection defaultValues={defaults} />
+          <RateLimitSection
+            defaultValues={getOptionValue(
+              props.limits
+                ? [{ key: 'SiteModelTokenLimits', value: props.limits }]
+                : [],
+              defaults
+            )}
+          />
         </SettingsPageProvider>
       </QueryClientProvider>
     </I18nextProvider>
   )
 }
 
-async function renderSettings() {
-  const route = createRootRoute({ component: Fixture })
+async function renderSettings(limits?: string) {
+  const route = createRootRoute({
+    component: () => <Fixture limits={limits} />,
+  })
   const router = createRouter({
     routeTree: route,
     history: createMemoryHistory({ initialEntries: ['/'] }),
@@ -88,6 +100,140 @@ beforeEach(async () => {
     interpolation: { escapeValue: false },
   })
   vi.restoreAllMocks()
+})
+
+describe('Site-wide model token limits', () => {
+  it('starts empty and saves a trimmed model and numeric limit without enabling other limits', async () => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    await renderSettings()
+    expect(screen.queryByLabelText('Model name')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Add model' }))
+    const name = screen.getByLabelText('Model name')
+    expect(name).toHaveFocus()
+    await user.type(name, ' kimi-k3.1-pro ')
+    await user.tab()
+    expect(screen.getByLabelText('Token limit per 24 hours')).toHaveFocus()
+    await user.keyboard('300000000')
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'SiteModelTokenLimits',
+      value: '[{"model":"kimi-k3.1-pro","limit":300000000}]',
+    })
+  })
+
+  it('edits a saved limit, removes another model and sends [] after removing the last one', async () => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    await renderSettings(
+      '[{"model":"@cf/test","limit":1},{"model":"imagen@001","limit":20}]'
+    )
+    await user.click(screen.getByRole('button', { name: 'Delete Model 1' }))
+    expect(screen.getByLabelText('Model name')).toHaveValue('imagen@001')
+    const amount = screen.getByLabelText('Token limit per 24 hours')
+    await user.clear(amount)
+    await user.type(amount, '1000000000000')
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/option/', {
+        key: 'SiteModelTokenLimits',
+        value: '[{"model":"imagen@001","limit":1000000000000}]',
+      })
+    )
+    await user.click(screen.getByRole('button', { name: 'Delete Model 1' }))
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenLastCalledWith('/api/option/', {
+        key: 'SiteModelTokenLimits',
+        value: '[]',
+      })
+    )
+  })
+
+  it('does not resave an unchanged list when the daily switch changes', async () => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    await renderSettings('[{"model":"@cf/test","limit":1}]')
+    await user.click(
+      screen.getByRole('switch', { name: 'Enable site-wide daily token limit' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'SiteDailyTokenLimitEnabled',
+      value: true,
+    })
+  })
+
+  it('flags duplicate names and fractional limits without saving any options', async () => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    await renderSettings('[{"model":"@cf/test","limit":1}]')
+    await user.click(screen.getByRole('button', { name: 'Add model' }))
+    const duplicate = screen.getAllByLabelText('Model name')[1]
+    const amount = screen.getAllByLabelText('Token limit per 24 hours')[1]
+    await user.type(duplicate, ' @CF/Test ')
+    await user.type(amount, '1.5')
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    expect(await screen.findByText('Model name already exists')).toBeVisible()
+    expect(duplicate).toHaveAttribute('aria-invalid', 'true')
+    expect(amount).toHaveAttribute('aria-invalid', 'true')
+    expect(put).not.toHaveBeenCalled()
+    await user.type(screen.getAllByLabelText('Model name')[0], '2')
+    await waitFor(() =>
+      expect(duplicate).toHaveAttribute('aria-invalid', 'false')
+    )
+  })
+
+  it('preserves the draft and displays the server error when saving fails', async () => {
+    vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: false, message_key: 'Invalid model token limits' },
+    })
+    const user = userEvent.setup()
+    await renderSettings('[{"model":"imagen@001","limit":1}]')
+    await user.type(screen.getByLabelText('Model name'), '2')
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Invalid model token limits'
+    )
+    expect(screen.getByLabelText('Model name')).toHaveValue('imagen@0012')
+  })
+
+  const schema = createModelTokenLimitsSchema((key) => key)
+  it.each([
+    ' ',
+    'model@key:value',
+    'model@key_1-other:',
+    'a\u0001b',
+    '模'.repeat(64),
+  ])('rejects an invalid base name: %s', (model) => {
+    expect(schema.safeParse([{ model, limit: 1 }]).success).toBe(false)
+  })
+  it.each([0, -1, 1.2, 1_000_000_000_001])(
+    'rejects an invalid token limit: %s',
+    (limit) => {
+      expect(schema.safeParse([{ model: 'a', limit }]).success).toBe(false)
+    }
+  )
+  it('allows 1,000 unique models but rejects a longer list', () => {
+    const rows = Array.from({ length: 1000 }, (_, i) => ({
+      model: `m${i}`,
+      limit: 1,
+    }))
+    expect(schema.safeParse(rows).success).toBe(true)
+    expect(schema.safeParse([...rows, { model: 'x', limit: 1 }]).success).toBe(
+      false
+    )
+  })
 })
 
 describe('Per-user concurrency settings', () => {

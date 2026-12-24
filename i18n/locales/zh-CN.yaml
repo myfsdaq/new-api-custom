@@ -18,6 +18,8 @@ rate_limit.total_reached: "您已达到总请求数限制：{{.Minutes}}分钟�
 rate_limit.user_concurrency_reached: "当前用户并发请求过多（最多 {{.Max}} 个）"
 rate_limit.user_daily_tokens_reached: "今日额度已用完，将于每日 0 点重置"
 rate_limit.site_daily_tokens_reached: "全站今日 token 额度已用完，将于每日 0 点重置"
+rate_limit.site_model_tokens_reached: "该模型的全站 24 小时 Token 额度已用完，将于 {{.ResetAt}} 恢复。"
+rate_limit.site_model_tokens_unavailable: "暂时无法查询该模型的 Token 额度，请稍后重试。"
 rate_limit.rolling_short_quota_reached: "滚动 {{.Hours}} 小时窗口额度已达上限，请稍后再试"
 rate_limit.rolling_weekly_quota_reached: "滚动 7 天周额度已达上限，请稍后再试"
 rate_limit.rolling_monthly_quota_reached: "滚动 30 天月额度已达上限，请稍后再试"

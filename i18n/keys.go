@@ -24,6 +24,8 @@ const (
 	MsgUserConcurrencyLimitReached     = "rate_limit.user_concurrency_reached"
 	MsgUserDailyTokenLimitReached      = "rate_limit.user_daily_tokens_reached"
 	MsgSiteDailyTokenLimitReached      = "rate_limit.site_daily_tokens_reached"
+	MsgSiteModelTokenLimitReached      = "rate_limit.site_model_tokens_reached"
+	MsgSiteModelTokenLimitUnavailable  = "rate_limit.site_model_tokens_unavailable"
 	MsgRollingShortQuotaLimitReached   = "rate_limit.rolling_short_quota_reached"
 	MsgRollingWeeklyQuotaLimitReached  = "rate_limit.rolling_weekly_quota_reached"
 	MsgRollingMonthlyQuotaLimitReached = "rate_limit.rolling_monthly_quota_reached"

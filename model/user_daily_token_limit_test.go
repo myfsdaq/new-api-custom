@@ -1,16 +1,23 @@
 package model
 
 import (
+	"context"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 type dailyTokenTestSettings struct {
@@ -94,6 +101,109 @@ func TestDailyTokenUsageRedis(t *testing.T) {
 	assert.Equal(t, "110", siteValue)
 	allowed, _ := CheckDailyTokenLimit(42)
 	assert.False(t, allowed)
+}
+
+func TestSiteModelTokenLimitValidation(t *testing.T) {
+	for _, invalid := range []string{
+		`null`, `{}`, `[{"model":" ","limit":5}]`, `[{"model":"a","limit":0}]`,
+		`[{"model":"a","limit":1.5}]`, `[{"model":"a","limit":1000000000001}]`,
+		`[{"model":"a@effort:max","limit":5}]`, `[{"model":"a","limit":1},{"model":" A ","limit":2}]`,
+	} {
+		assert.Error(t, validateOptionValue(siteModelTokenLimitsOption, invalid), invalid)
+	}
+	assert.NoError(t, validateOptionValue(siteModelTokenLimitsOption, `[]`))
+	assert.NoError(t, validateOptionValue(siteModelTokenLimitsOption, `[{"model":"@cf/a","limit":1000000000000}]`))
+}
+
+func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
+	settings := saveDailyTokenSettings()
+	oldDB, oldPath, oldLog := DB, common.SQLitePath, common.LogConsumeEnabled
+	oldLimits, oldOptions := siteModelTokenLimits.Load(), common.OptionMap
+	t.Cleanup(func() {
+		DB, common.SQLitePath, common.LogConsumeEnabled = oldDB, oldPath, oldLog
+		common.OptionMap = oldOptions
+		siteModelTokenLimits.Store(oldLimits)
+		restoreDailyTokenSettings(t, settings)
+	})
+	common.OptionMap = make(map[string]string)
+	common.UserDailyTokenLimitEnabled, common.SiteDailyTokenLimitEnabled = false, false
+	common.LogConsumeEnabled = false // The shared budget must not rely on log retention.
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			dsn := os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
+			if dialect == "sqlite" {
+				dsn = "local"
+				common.SQLitePath = ":memory:"
+			} else if dsn == "" {
+				t.Skip("test database DSN is not configured")
+			}
+			t.Setenv("MODEL_LIMIT_TEST_DSN", dsn)
+			db, _, err := chooseDB("MODEL_LIMIT_TEST_DSN", false)
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+			if dialect == "sqlite" {
+				sqlDB.SetMaxOpenConns(1)
+			}
+			db.Config.NamingStrategy = schema.NamingStrategy{TablePrefix: "limit_test_"}
+			require.NoError(t, db.AutoMigrate(&siteModelTokenWindow{}))
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			DB = tx
+			t.Cleanup(func() { assert.NoError(t, tx.Rollback().Error) })
+			const config = `[{"model":" A ","limit":100},{"model":"b","limit":1}]`
+			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, config))
+			start := time.Date(2026, 12, 24, 10, 0, 0, 0, time.FixedZone("CST", 8*3600))
+			end := start.Add(24 * time.Hour)
+			request := func(name string, at, wantReset time.Time) *gin.Context {
+				t.Helper()
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+				reset, err := CheckSiteModelTokenLimit(c, name, at)
+				require.NoError(t, err)
+				require.True(t, reset.Equal(wantReset), "%s at %s: reset %s, want %s", name, at, reset, wantReset)
+				return c
+			}
+			var allowed time.Time
+			first := request("a@effort:high", start, allowed)
+			second := request("A", start.Add(time.Hour), allowed)
+			late := request("a", start.Add(2*time.Hour), allowed)
+			canceled, cancel := context.WithCancel(t.Context())
+			cancel()
+			first.Request = first.Request.WithContext(canceled)
+			// A disconnect after consumption must not discard already reported usage.
+			var wg sync.WaitGroup
+			wg.Go(func() { RecordConsumeLog(first, 1, RecordConsumeLogParams{PromptTokens: 30, CompletionTokens: 10}) })
+			wg.Go(func() { RecordConsumeLog(second, 2, RecordConsumeLogParams{PromptTokens: 50, CompletionTokens: 10}) })
+			wg.Wait()
+			request("a", start.Add(14*time.Hour), end) // Local midnight cannot reset the model.
+			request("other", start.Add(15*time.Hour), allowed)
+			b := request("b", start.Add(16*time.Hour), allowed)
+			RecordConsumeLog(b, 1, RecordConsumeLogParams{CompletionTokens: 1})
+			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, `[{"model":"a","limit":101}]`))
+			request("a", start.Add(17*time.Hour), allowed)
+			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, config))
+			request("a", end.Add(-time.Millisecond), end)
+			request("a", end, allowed)
+			RecordConsumeLog(late, 2, RecordConsumeLogParams{PromptTokens: 100})
+			request("a", end.Add(time.Second), allowed)
+			request("b", end, end.Add(16*time.Hour))
+			// If the model goes idle, the next request starts a fresh full day.
+			next := end.Add(48*time.Hour + 3*time.Minute)
+			third := request("a", next, allowed)
+			RecordConsumeLog(third, 3, RecordConsumeLogParams{PromptTokens: 100})
+			request("a", next.Add(time.Minute), next.Add(24*time.Hour))
+			// Fail closed if a configured counter cannot be read. An unlisted
+			// model still works without consulting the database.
+			_, err = CheckSiteModelTokenLimit(first, "a", next)
+			assert.ErrorIs(t, err, context.Canceled)
+			_, err = CheckSiteModelTokenLimit(first, "other", next)
+			assert.NoError(t, err)
+			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, `[]`))
+			request("a", next.Add(time.Minute), allowed)
+		})
+	}
 }
 
 func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
