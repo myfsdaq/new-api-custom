@@ -211,10 +211,43 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 			})
 			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, config))
 			request("a", end.Add(-time.Millisecond), end)
+			// Adjusting usage mid-window preserves started_at and updates enforcement immediately.
+			adjusted, err := UpdateSiteModelTokenLimitUsedTokens(t.Context(), " A ", 60, end.Add(-time.Millisecond))
+			require.NoError(t, err)
+			require.Equal(t, &SiteModelTokenLimitStatus{
+				Model: "A", Limit: 100, UsedTokens: 60, StartedAt: start.UnixMilli(), ResetAt: end.UnixMilli(), Limited: false,
+			}, adjusted)
+			request("a", end.Add(-time.Millisecond), allowed)
+			adjusted, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "a", 100, end.Add(-time.Millisecond))
+			require.NoError(t, err)
+			require.True(t, adjusted.Limited)
+			require.Equal(t, start.UnixMilli(), adjusted.StartedAt)
+			request("a", end.Add(-time.Millisecond), end)
+			// Adjusting an expired window to 0 stays inactive.
+			adjusted, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "a", 0, end)
+			require.NoError(t, err)
+			require.Equal(t, &SiteModelTokenLimitStatus{Model: "A", Limit: 100}, adjusted)
 			assertStatuses(end, []SiteModelTokenLimitStatus{
 				{Model: "A", Limit: 100},
 				{Model: "b", Limit: 1, UsedTokens: 1, StartedAt: start.Add(16 * time.Hour).UnixMilli(), ResetAt: end.Add(16 * time.Hour).UnixMilli(), Limited: true},
 			})
+			// Adjusting an expired window to a positive value opens a fresh 24h window.
+			adjusted, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "a", 25, end)
+			require.NoError(t, err)
+			require.Equal(t, &SiteModelTokenLimitStatus{
+				Model: "A", Limit: 100, UsedTokens: 25, StartedAt: end.UnixMilli(), ResetAt: end.Add(24 * time.Hour).UnixMilli(), Limited: false,
+			}, adjusted)
+			_, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "missing", 1, end)
+			assert.ErrorIs(t, err, ErrSiteModelTokenLimitNotFound)
+			_, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "a", -1, end)
+			assert.ErrorIs(t, err, ErrInvalidSiteModelTokenUsedValue)
+			_, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "a", maxModelTokenLimit+1, end)
+			assert.ErrorIs(t, err, ErrInvalidSiteModelTokenUsedValue)
+			// Active window reset to 0 keeps started_at; late stream still settles against original window.
+			adjusted, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "a", 0, end)
+			require.NoError(t, err)
+			require.Equal(t, end.UnixMilli(), adjusted.StartedAt)
+			require.EqualValues(t, 0, adjusted.UsedTokens)
 			request("a", end, allowed)
 			RecordConsumeLog(late, 2, RecordConsumeLogParams{PromptTokens: 100})
 			request("a", end.Add(time.Second), allowed)

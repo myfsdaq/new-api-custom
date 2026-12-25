@@ -353,6 +353,111 @@ describe('Site-wide model token limits', () => {
     await waitFor(() => expect(modelStatusCalls()).toBe(3))
   })
 
+  it('adjusts and resets used tokens inline for a saved model without saving rate limits', async () => {
+    const futureReset = Date.now() + 2 * 60 * 60 * 1000
+    const startedAt = futureReset - 24 * 60 * 60 * 1000
+    let usedTokens = 100
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/option/daily_token_usage') {
+        return {
+          data: {
+            success: true,
+            data: {
+              date: '2026-12-25',
+              reset_at: futureReset,
+              user_enabled: false,
+              user_limit: 1000000,
+              site_enabled: false,
+              site_limit: 10000000,
+              site_used: 0,
+              site_limited: false,
+              active_users: 0,
+              limited_users: 0,
+              users: [],
+            },
+          },
+        }
+      }
+      return {
+        data: {
+          success: true,
+          data: [
+            {
+              model: 'kimi-k3.1-pro',
+              limit: 100,
+              used_tokens: usedTokens,
+              started_at: startedAt,
+              reset_at: futureReset,
+              limited: usedTokens >= 100,
+            },
+          ],
+        },
+      }
+    })
+    const put = vi.spyOn(api, 'put').mockImplementation(async (_url, body) => {
+      const next = (body as { used_tokens: number }).used_tokens
+      usedTokens = next
+      return {
+        data: {
+          success: true,
+          data: {
+            model: 'kimi-k3.1-pro',
+            limit: 100,
+            used_tokens: next,
+            started_at: startedAt,
+            reset_at: futureReset,
+            limited: next >= 100,
+          },
+        },
+      }
+    })
+    const user = userEvent.setup()
+    await renderSettings('[{"model":"kimi-k3.1-pro","limit":100}]')
+
+    expect(await screen.findByText('Limit reached')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Adjust usage' }))
+    const input = screen.getByLabelText('Used tokens')
+    expect(input).toHaveValue(100)
+
+    // Invalid fractional value shows inline validation and does not call API.
+    await user.clear(input)
+    await user.type(input, '1.5')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Enter a non-negative integer'
+    )
+    expect(put).not.toHaveBeenCalled()
+
+    // Applying a lower integer updates used tokens and clears the limit badge.
+    await user.clear(input)
+    await user.type(input, '40')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/option/model_token_limits/used_tokens',
+        { model: 'kimi-k3.1-pro', used_tokens: 40 }
+      )
+    )
+    expect(await screen.findByText('40 / 100')).toBeVisible()
+    expect(screen.getByText('Active')).toBeVisible()
+
+    // Reset to 0 submits 0 immediately and refreshes statuses.
+    await user.click(screen.getByRole('button', { name: 'Adjust usage' }))
+    await user.click(screen.getByRole('button', { name: 'Reset to 0' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenLastCalledWith(
+        '/api/option/model_token_limits/used_tokens',
+        { model: 'kimi-k3.1-pro', used_tokens: 0 }
+      )
+    )
+    expect(await screen.findByText('0 / 100')).toBeVisible()
+    expect(
+      get.mock.calls.filter(
+        ([url]) => url === '/api/option/model_token_limits/status'
+      )
+    ).toHaveLength(3)
+  })
+
   it('shows a retryable error banner without blocking editing when status loading fails', async () => {
     let modelAttempt = 0
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {

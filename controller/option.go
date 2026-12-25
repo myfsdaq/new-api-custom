@@ -452,6 +452,34 @@ func GetSiteModelTokenLimitStatuses(c *gin.Context) {
 	common.ApiSuccess(c, statuses)
 }
 
+func UpdateSiteModelTokenLimitUsedTokens(c *gin.Context) {
+	var request struct {
+		Model      string `json:"model"`
+		UsedTokens *int64 `json:"used_tokens"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.UsedTokens == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	status, err := model.UpdateSiteModelTokenLimitUsedTokens(c.Request.Context(), request.Model, *request.UsedTokens, time.Now())
+	if err != nil {
+		switch {
+		case errors.Is(err, model.ErrSiteModelTokenLimitNotFound):
+			common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Model token limit not found"))
+		case errors.Is(err, model.ErrInvalidSiteModelTokenUsedValue):
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid used tokens value"))
+		default:
+			common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to update model token usage"))
+		}
+		return
+	}
+	recordManageAudit(c, "option.model_token_limit.used_tokens.update", map[string]any{
+		"model":       status.Model,
+		"used_tokens": status.UsedTokens,
+	})
+	common.ApiSuccess(c, status)
+}
+
 func GetDailyTokenUsage(c *gin.Context) {
 	summary, err := model.GetDailyTokenUsageSummary(c.Request.Context(), time.Now())
 	if err != nil {

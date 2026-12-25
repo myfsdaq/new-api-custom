@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -49,7 +50,11 @@ type SiteModelTokenLimitStatus struct {
 	Limited    bool   `json:"limited"`
 }
 
-var siteModelTokenLimits atomic.Pointer[map[string]int64]
+var (
+	siteModelTokenLimits              atomic.Pointer[map[string]int64]
+	ErrSiteModelTokenLimitNotFound    = errors.New("model token limit not found")
+	ErrInvalidSiteModelTokenUsedValue = errors.New("invalid used tokens value")
+)
 
 func parseSiteModelTokenLimitRules(value string) ([]siteModelTokenLimitRule, error) {
 	var rawRules []struct {
@@ -142,6 +147,95 @@ func ListSiteModelTokenLimitStatuses(ctx context.Context, now time.Time) ([]Site
 		statuses = append(statuses, status)
 	}
 	return statuses, nil
+}
+
+// UpdateSiteModelTokenLimitUsedTokens adjusts the durable used_tokens counter
+// for a configured model. Active windows keep their original started_at.
+func UpdateSiteModelTokenLimitUsedTokens(ctx context.Context, modelName string, usedTokens int64, now time.Time) (*SiteModelTokenLimitStatus, error) {
+	if usedTokens < 0 || usedTokens > maxModelTokenLimit {
+		return nil, ErrInvalidSiteModelTokenUsedValue
+	}
+	targetKey := strings.ToLower(strings.TrimSpace(modelName))
+	if targetKey == "" {
+		return nil, ErrSiteModelTokenLimitNotFound
+	}
+
+	common.OptionMapRWMutex.RLock()
+	raw := common.OptionMap[siteModelTokenLimitsOption]
+	common.OptionMapRWMutex.RUnlock()
+	if strings.TrimSpace(raw) == "" {
+		return nil, ErrSiteModelTokenLimitNotFound
+	}
+	rules, err := parseSiteModelTokenLimitRules(raw)
+	if err != nil {
+		return nil, err
+	}
+	var matched *siteModelTokenLimitRule
+	for i := range rules {
+		if rules[i].key == targetKey {
+			matched = &rules[i]
+			break
+		}
+	}
+	if matched == nil {
+		return nil, ErrSiteModelTokenLimitNotFound
+	}
+
+	key := hex.EncodeToString(common.Sha256Raw([]byte(matched.key)))
+	db := DB.WithContext(ctx)
+	var window siteModelTokenWindow
+	result := db.Where("model_key = ?", key).Limit(1).Find(&window)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	expiredBefore := now.Add(-siteModelTokenWindowDuration).UnixMilli()
+	active := result.RowsAffected > 0 && window.StartedAt > expiredBefore
+	if active {
+		if err := db.Model(&siteModelTokenWindow{}).
+			Where("model_key = ? AND started_at = ?", key, window.StartedAt).
+			UpdateColumn("used_tokens", usedTokens).Error; err != nil {
+			return nil, err
+		}
+	} else if usedTokens == 0 {
+		if result.RowsAffected > 0 {
+			if err := db.Model(&siteModelTokenWindow{}).
+				Where("model_key = ? AND started_at = ?", key, window.StartedAt).
+				UpdateColumn("used_tokens", 0).Error; err != nil {
+				return nil, err
+			}
+		}
+		return &SiteModelTokenLimitStatus{
+			Model: matched.model,
+			Limit: matched.limit,
+		}, nil
+	} else {
+		newWindow := siteModelTokenWindow{
+			ModelKey:   key,
+			StartedAt:  now.UnixMilli(),
+			UsedTokens: usedTokens,
+		}
+		if err := db.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "model_key"}},
+			DoUpdates: clause.AssignmentColumns([]string{"started_at", "used_tokens"}),
+		}).Create(&newWindow).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	if err := db.Where("model_key = ?", key).Take(&window).Error; err != nil {
+		return nil, err
+	}
+	status := &SiteModelTokenLimitStatus{
+		Model: matched.model,
+		Limit: matched.limit,
+	}
+	if window.StartedAt > expiredBefore {
+		status.UsedTokens = window.UsedTokens
+		status.StartedAt = window.StartedAt
+		status.ResetAt = time.UnixMilli(window.StartedAt).Add(siteModelTokenWindowDuration).UnixMilli()
+		status.Limited = window.UsedTokens >= matched.limit
+	}
+	return status, nil
 }
 
 // CheckSiteModelTokenLimit returns the reset time only for a rejected request.

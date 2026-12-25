@@ -16,11 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useFieldArray, useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -46,6 +47,7 @@ import {
   formatTimestampRelative,
   formatTimestampToDate,
 } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
   requireServerSuccess,
@@ -58,6 +60,7 @@ import {
   MAX_LIMITED_MODELS,
   MAX_MODEL_TOKENS,
   MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
+  updateModelTokenLimitUsedTokens,
   type ModelTokenLimitStatus,
 } from './lib/model-token-limits'
 import type { RateLimitFormValues } from './rate-limit-section'
@@ -69,6 +72,25 @@ function ModelTokenLimitStatusRow(props: {
   locale?: string
 }) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const [editing, setEditing] = useState(false)
+  const [draftUsed, setDraftUsed] = useState(0)
+  const [validationError, setValidationError] = useState<string | null>(null)
+  const updateMutation = useMutation({
+    mutationFn: async (payload: { model: string; used_tokens: number }) =>
+      requireServerSuccess(await updateModelTokenLimitUsedTokens(payload)),
+    onSuccess: async () => {
+      toast.success(t('Model token usage updated'))
+      setEditing(false)
+      setValidationError(null)
+      await queryClient.invalidateQueries({
+        queryKey: MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
+      })
+    },
+    onError: (error: Error) => {
+      handleServerError(error, t('Failed to update model token usage'))
+    },
+  })
   const status = props.status
   if (!status) {
     if (!props.draftModel.trim()) return null
@@ -117,15 +139,44 @@ function ModelTokenLimitStatusRow(props: {
         : baseText
   }
 
+  const submitUsed = (value: number) => {
+    if (!Number.isInteger(value) || value < 0) {
+      setValidationError(t('Enter a non-negative integer'))
+      return
+    }
+    if (value > MAX_MODEL_TOKENS) {
+      setValidationError(t('The token limit cannot exceed 1,000,000,000,000.'))
+      return
+    }
+    setValidationError(null)
+    updateMutation.mutate({ model: status.model, used_tokens: value })
+  }
+
   return (
     <div className='border-border/60 space-y-1.5 border-t pt-2 text-xs'>
-      <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
-        <Badge variant={badgeVariant}>{badgeText}</Badge>
-        {limitChanged && <Badge variant='outline'>{t('Unsaved')}</Badge>}
-        <span className='text-foreground tabular-nums'>
-          {usedText} / {limitText}
-        </span>
-        <span className='text-muted-foreground tabular-nums'>{timeText}</span>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
+          <Badge variant={badgeVariant}>{badgeText}</Badge>
+          {limitChanged && <Badge variant='outline'>{t('Unsaved')}</Badge>}
+          <span className='text-foreground tabular-nums'>
+            {usedText} / {limitText}
+          </span>
+          <span className='text-muted-foreground tabular-nums'>{timeText}</span>
+        </div>
+        {!editing && (
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            onClick={() => {
+              setDraftUsed(status.used_tokens)
+              setValidationError(null)
+              setEditing(true)
+            }}
+          >
+            {t('Adjust usage')}
+          </Button>
+        )}
       </div>
       {active && (
         <Progress
@@ -137,6 +188,61 @@ function ModelTokenLimitStatusRow(props: {
               : 'w-full'
           }
         />
+      )}
+      {editing && (
+        <div
+          role='group'
+          aria-label={t('Adjust usage')}
+          className='flex flex-wrap items-center gap-2 pt-1'
+        >
+          <DraftNumberInput
+            aria-label={t('Used tokens')}
+            value={draftUsed}
+            onValueChange={(next) => {
+              setDraftUsed(next)
+              if (validationError) setValidationError(null)
+            }}
+            min={0}
+            max={MAX_MODEL_TOKENS}
+            step={1}
+            disabled={updateMutation.isPending}
+            className='h-8 w-44'
+          />
+          <Button
+            type='button'
+            size='sm'
+            disabled={updateMutation.isPending}
+            onClick={() => submitUsed(draftUsed)}
+          >
+            {t('Apply')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={updateMutation.isPending}
+            onClick={() => submitUsed(0)}
+          >
+            {t('Reset to 0')}
+          </Button>
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            disabled={updateMutation.isPending}
+            onClick={() => {
+              setEditing(false)
+              setValidationError(null)
+            }}
+          >
+            {t('Cancel')}
+          </Button>
+          {validationError && (
+            <span role='alert' className='text-destructive w-full text-xs'>
+              {validationError}
+            </span>
+          )}
+        </div>
       )}
     </div>
   )
