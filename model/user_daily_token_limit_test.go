@@ -147,11 +147,16 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 				sqlDB.SetMaxOpenConns(1)
 			}
 			db.Config.NamingStrategy = schema.NamingStrategy{TablePrefix: "limit_test_"}
-			require.NoError(t, db.AutoMigrate(&siteModelTokenWindow{}))
+			require.NoError(t, db.AutoMigrate(&siteModelTokenWindow{}, &Log{}, &User{}))
 			tx := db.Begin()
 			require.NoError(t, tx.Error)
+			oldLogDB := LOG_DB
 			DB = tx
-			t.Cleanup(func() { assert.NoError(t, tx.Rollback().Error) })
+			LOG_DB = tx
+			t.Cleanup(func() {
+				LOG_DB = oldLogDB
+				assert.NoError(t, tx.Rollback().Error)
+			})
 			const config = `[{"model":" A ","limit":100},{"model":"b","limit":1}]`
 			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, config))
 			start := time.Date(2026, 12, 24, 10, 0, 0, 0, time.FixedZone("CST", 8*3600))
@@ -219,6 +224,15 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 			third := request("a", next, allowed)
 			RecordConsumeLog(third, 3, RecordConsumeLogParams{PromptTokens: 100})
 			request("a", next.Add(time.Minute), next.Add(24*time.Hour))
+			// Verify daily usage summary SQL across SQLite/MySQL/PostgreSQL.
+			common.LogConsumeEnabled = true
+			require.NoError(t, tx.Create(&User{Id: 42, Username: "alice", DisplayName: "Alice", Password: "password123", AffCode: "alice42"}).Error)
+			require.NoError(t, tx.Create(&Log{UserId: 42, Type: LogTypeConsume, CreatedAt: time.Now().Unix(), PromptTokens: 12, CompletionTokens: 8}).Error)
+			summary, err := GetDailyTokenUsageSummary(t.Context(), time.Now())
+			require.NoError(t, err)
+			require.EqualValues(t, 20, summary.SiteUsed)
+			require.Equal(t, []DailyTokenUserUsage{{UserID: 42, Username: "alice", DisplayName: "Alice", UsedTokens: 20}}, summary.Users)
+			common.LogConsumeEnabled = false
 			// Fail closed if a configured counter cannot be read. An unlisted
 			// model still works without consulting the database.
 			_, err = CheckSiteModelTokenLimit(first, "a", next)
@@ -236,10 +250,12 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 
 func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 	settings := saveDailyTokenSettings()
-	previousLogDB := LOG_DB
+	previousDB, previousLogDB, previousLogEnabled := DB, LOG_DB, common.LogConsumeEnabled
 	t.Cleanup(func() {
 		restoreDailyTokenSettings(t, settings)
+		DB = previousDB
 		LOG_DB = previousLogDB
+		common.LogConsumeEnabled = previousLogEnabled
 		dailyTokenState.Lock()
 		dailyTokenState.users = make(map[int]int64)
 		dailyTokenState.site = 0
@@ -253,8 +269,15 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&Log{}))
+	require.NoError(t, db.AutoMigrate(&Log{}, &User{}))
+	DB = db
 	LOG_DB = db
+	common.LogConsumeEnabled = true
+
+	require.NoError(t, db.Create(&[]User{
+		{Id: 42, Username: "alice", DisplayName: "Alice", Password: "password123", AffCode: "alice42"},
+		{Id: 43, Username: "bob", Password: "password123", AffCode: "bob43"},
+	}).Error)
 
 	now := time.Now()
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
@@ -263,6 +286,7 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 		{UserId: 42, Type: LogTypeConsume, CreatedAt: dayStart, PromptTokens: 60, CompletionTokens: 10},
 		{UserId: 42, Type: LogTypeConsume, CreatedAt: dayEnd - 1, PromptTokens: 30, CompletionTokens: 10},
 		{UserId: 43, Type: LogTypeConsume, CreatedAt: dayStart + 10, PromptTokens: 80, CompletionTokens: 10},
+		{UserId: 44, Type: LogTypeConsume, CreatedAt: dayStart + 12, PromptTokens: 15, CompletionTokens: 0},
 		{UserId: 42, Type: LogTypeConsume, CreatedAt: dayStart - 1, PromptTokens: 500, CompletionTokens: 0},
 		{UserId: 42, Type: LogTypeConsume, CreatedAt: dayEnd, PromptTokens: 500, CompletionTokens: 0},
 		{UserId: 42, Type: LogTypeError, CreatedAt: dayStart + 5, PromptTokens: 500, CompletionTokens: 0},
@@ -274,6 +298,7 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 	common.UserDailyTokenLimit = 100
 	common.SiteDailyTokenLimitEnabled = true
 	common.SiteDailyTokenLimit = 200
+	require.NoError(t, common.SetUserDailyTokenLimitExemptions("42"))
 
 	resetState := func() {
 		dailyTokenState.Lock()
@@ -288,7 +313,43 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 	LoadDailyTokenUsage()
 	assert.EqualValues(t, 110, dailyTokenState.users[42])
 	assert.EqualValues(t, 90, dailyTokenState.users[43])
-	assert.EqualValues(t, 200, dailyTokenState.site)
+	assert.EqualValues(t, 15, dailyTokenState.users[44])
+	assert.EqualValues(t, 215, dailyTokenState.site)
+
+	// Summary includes profiles, deleted-user fallback, exemption, and pool limit state.
+	common.UserDailyTokenLimit = 90
+	summary, err := GetDailyTokenUsageSummary(t.Context(), now)
+	require.NoError(t, err)
+	assert.Equal(t, now.Format("2006-01-02"), summary.Date)
+	assert.Equal(t, dayEnd*1000, summary.ResetAt)
+	assert.EqualValues(t, 215, summary.SiteUsed)
+	assert.True(t, summary.SiteLimited)
+	assert.Equal(t, 3, summary.ActiveUsers)
+	assert.Equal(t, 1, summary.LimitedUsers)
+	assert.Equal(t, []DailyTokenUserUsage{
+		{UserID: 42, Username: "alice", DisplayName: "Alice", UsedTokens: 110, Exempt: true, Limited: false},
+		{UserID: 43, Username: "bob", UsedTokens: 90, Exempt: false, Limited: true},
+		{UserID: 44, UsedTokens: 15, Exempt: false, Limited: false},
+	}, summary.Users)
+
+	// When site pool limit is disabled, logs still supply live pool usage.
+	common.SiteDailyTokenLimitEnabled = false
+	common.UserDailyTokenLimit = 100
+	require.NoError(t, common.SetUserDailyTokenLimitExemptions(""))
+	summary, err = GetDailyTokenUsageSummary(t.Context(), now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 215, summary.SiteUsed)
+	assert.False(t, summary.SiteLimited)
+	assert.Equal(t, 1, summary.LimitedUsers)
+
+	// When consume logs are disabled, fall back to in-memory counters.
+	common.LogConsumeEnabled = false
+	summary, err = GetDailyTokenUsageSummary(t.Context(), now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 215, summary.SiteUsed)
+	assert.Equal(t, 3, summary.ActiveUsers)
+	common.LogConsumeEnabled = true
+	common.SiteDailyTokenLimitEnabled = true
 
 	// Lazy backfill on CheckDailyTokenLimit after restart.
 	resetState()
@@ -301,7 +362,7 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 	resetState()
 	recordDailyTokenUsage(42, 5, 5)
 	assert.EqualValues(t, 120, dailyTokenState.users[42])
-	assert.EqualValues(t, 210, dailyTokenState.site)
+	assert.EqualValues(t, 225, dailyTokenState.site)
 
 	// Crossing midnight after startup clears counters without re-reading DB.
 	dailyTokenState.Lock()

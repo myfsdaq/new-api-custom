@@ -47,6 +47,11 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { SiteDailyTokenUsage, UserDailyTokenUsage } from './daily-token-usage'
+import {
+  DAILY_TOKEN_USAGE_QUERY_KEY,
+  useDailyTokenUsage,
+} from './lib/daily-token-usage'
 import {
   createModelTokenLimitsSchema,
   MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
@@ -104,10 +109,19 @@ type RateLimitSectionProps = {
   defaultValues: RateLimitFormValues
 }
 
+const DAILY_TOKEN_OPTION_KEYS = new Set([
+  'UserDailyTokenLimitEnabled',
+  'UserDailyTokenLimit',
+  'UserDailyTokenLimitExemptions',
+  'SiteDailyTokenLimitEnabled',
+  'SiteDailyTokenLimit',
+])
+
 export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const updateOption = useUpdateOption()
+  const dailyUsageQuery = useDailyTokenUsage()
   const [useVisualEditor, setUseVisualEditor] = useState(true)
 
   const rateLimitSchema = createRateLimitSchema(t)
@@ -117,9 +131,19 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
     mode: 'onChange', // Enable real-time validation
     values: defaultValues,
   })
+  const dirtyFields = form.formState.dirtyFields
+  const userDailyUnsaved = Boolean(
+    dirtyFields.UserDailyTokenLimitEnabled ||
+    dirtyFields.UserDailyTokenLimit ||
+    dirtyFields.UserDailyTokenLimitExemptions
+  )
+  const siteDailyUnsaved = Boolean(
+    dirtyFields.SiteDailyTokenLimitEnabled || dirtyFields.SiteDailyTokenLimit
+  )
 
   const onSubmit = async (values: RateLimitFormValues) => {
     const saved = form.formState.defaultValues
+    let dailyOptionUpdated = false
     for (const [key, value] of Object.entries(values)) {
       const previous = saved?.[key as keyof RateLimitFormValues]
       const next = Array.isArray(value) ? JSON.stringify(value) : value
@@ -141,6 +165,11 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             ),
           })
         }
+        if (dailyOptionUpdated) {
+          await queryClient.invalidateQueries({
+            queryKey: DAILY_TOKEN_USAGE_QUERY_KEY,
+          })
+        }
         return
       }
       if (key === 'SiteModelTokenLimits') {
@@ -148,6 +177,14 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
           queryKey: MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
         })
       }
+      if (DAILY_TOKEN_OPTION_KEYS.has(key)) {
+        dailyOptionUpdated = true
+      }
+    }
+    if (dailyOptionUpdated) {
+      await queryClient.invalidateQueries({
+        queryKey: DAILY_TOKEN_USAGE_QUERY_KEY,
+      })
     }
     form.reset(values)
   }
@@ -330,6 +367,11 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             />
           </div>
 
+          <UserDailyTokenUsage
+            query={dailyUsageQuery}
+            unsaved={userDailyUnsaved}
+          />
+
           <FormField
             control={form.control}
             name='SiteDailyTokenLimitEnabled'
@@ -377,6 +419,11 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                 <FormMessage />
               </FormItem>
             )}
+          />
+
+          <SiteDailyTokenUsage
+            query={dailyUsageQuery}
+            unsaved={siteDailyUnsaved}
           />
 
           <ModelTokenLimits />

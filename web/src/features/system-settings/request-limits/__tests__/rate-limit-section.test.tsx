@@ -107,7 +107,29 @@ beforeEach(async () => {
     interpolation: { escapeValue: false },
   })
   vi.restoreAllMocks()
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/option/daily_token_usage') {
+      return {
+        data: {
+          success: true,
+          data: {
+            date: '2026-12-25',
+            reset_at: Date.now() + 8 * 60 * 60 * 1000,
+            user_enabled: false,
+            user_limit: 1000000,
+            site_enabled: false,
+            site_limit: 10000000,
+            site_used: 0,
+            site_limited: false,
+            active_users: 0,
+            limited_users: 0,
+            users: [],
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: [] } }
+  })
 })
 
 describe('Site-wide model token limits', () => {
@@ -220,37 +242,63 @@ describe('Site-wide model token limits', () => {
     const futureReset = Date.now() + 2 * 60 * 60 * 1000
     const startedAt = futureReset - 24 * 60 * 60 * 1000
     const activeReset = Date.now() + 6 * 60 * 60 * 1000
-    const get = vi.spyOn(api, 'get').mockResolvedValue({
-      data: {
-        success: true,
-        data: [
-          {
-            model: 'kimi-k3.1-pro',
-            limit: 100,
-            used_tokens: 100,
-            started_at: startedAt,
-            reset_at: futureReset,
-            limited: true,
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/option/daily_token_usage') {
+        return {
+          data: {
+            success: true,
+            data: {
+              date: '2026-12-25',
+              reset_at: activeReset,
+              user_enabled: false,
+              user_limit: 1000000,
+              site_enabled: false,
+              site_limit: 10000000,
+              site_used: 0,
+              site_limited: false,
+              active_users: 0,
+              limited_users: 0,
+              users: [],
+            },
           },
-          {
-            model: 'gpt-5',
-            limit: 1000,
-            used_tokens: 250,
-            started_at: activeReset - 24 * 60 * 60 * 1000,
-            reset_at: activeReset,
-            limited: false,
-          },
-          {
-            model: 'claude-4',
-            limit: 500,
-            used_tokens: 0,
-            started_at: 0,
-            reset_at: 0,
-            limited: false,
-          },
-        ],
-      },
+        }
+      }
+      return {
+        data: {
+          success: true,
+          data: [
+            {
+              model: 'kimi-k3.1-pro',
+              limit: 100,
+              used_tokens: 100,
+              started_at: startedAt,
+              reset_at: futureReset,
+              limited: true,
+            },
+            {
+              model: 'gpt-5',
+              limit: 1000,
+              used_tokens: 250,
+              started_at: activeReset - 24 * 60 * 60 * 1000,
+              reset_at: activeReset,
+              limited: false,
+            },
+            {
+              model: 'claude-4',
+              limit: 500,
+              used_tokens: 0,
+              started_at: 0,
+              reset_at: 0,
+              limited: false,
+            },
+          ],
+        },
+      }
     })
+    const modelStatusCalls = () =>
+      get.mock.calls.filter(
+        ([url]) => url === '/api/option/model_token_limits/status'
+      ).length
     const put = vi
       .spyOn(api, 'put')
       .mockResolvedValue({ data: { success: true } })
@@ -291,8 +339,10 @@ describe('Site-wide model token limits', () => {
     expect(screen.getByText('Save to start tracking this model.')).toBeVisible()
 
     // Refresh calls the status endpoint again.
-    await user.click(screen.getByRole('button', { name: 'Refresh status' }))
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+    await user.click(
+      screen.getAllByRole('button', { name: 'Refresh status' })[2]
+    )
+    await waitFor(() => expect(modelStatusCalls()).toBe(2))
 
     // Saving model limits invalidates and refetches status.
     await user.click(
@@ -300,19 +350,42 @@ describe('Site-wide model token limits', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(modelStatusCalls()).toBe(3))
   })
 
   it('shows a retryable error banner without blocking editing when status loading fails', async () => {
-    const get = vi
-      .spyOn(api, 'get')
-      .mockResolvedValueOnce({
-        data: {
-          success: false,
-          message_key: 'Failed to load model token limit statuses',
-        },
-      })
-      .mockResolvedValueOnce({
+    let modelAttempt = 0
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/option/daily_token_usage') {
+        return {
+          data: {
+            success: true,
+            data: {
+              date: '2026-12-25',
+              reset_at: Date.now() + 8 * 60 * 60 * 1000,
+              user_enabled: false,
+              user_limit: 1000000,
+              site_enabled: false,
+              site_limit: 10000000,
+              site_used: 0,
+              site_limited: false,
+              active_users: 0,
+              limited_users: 0,
+              users: [],
+            },
+          },
+        }
+      }
+      modelAttempt += 1
+      if (modelAttempt === 1) {
+        return {
+          data: {
+            success: false,
+            message_key: 'Failed to load model token limit statuses',
+          },
+        }
+      }
+      return {
         data: {
           success: true,
           data: [
@@ -326,7 +399,8 @@ describe('Site-wide model token limits', () => {
             },
           ],
         },
-      })
+      }
+    })
     const user = userEvent.setup()
     await renderSettings('[{"model":"kimi-k3.1-pro","limit":100}]')
 
@@ -337,7 +411,117 @@ describe('Site-wide model token limits', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText('Not started')).toBeVisible()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(
+      get.mock.calls.filter(
+        ([url]) => url === '/api/option/model_token_limits/status'
+      )
+    ).toHaveLength(2)
+  })
+
+  it('shows today token usage per user and total pool with filtering and retry', async () => {
+    const resetAt = Date.now() + 6 * 60 * 60 * 1000
+    let attempt = 0
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/option/daily_token_usage') {
+        attempt += 1
+        if (attempt === 1) {
+          return {
+            data: {
+              success: false,
+              message_key: 'Failed to load daily token usage',
+            },
+          }
+        }
+        return {
+          data: {
+            success: true,
+            data: {
+              date: '2026-12-25',
+              reset_at: resetAt,
+              user_enabled: true,
+              user_limit: 500,
+              site_enabled: true,
+              site_limit: 2000,
+              site_used: 1500,
+              site_limited: false,
+              active_users: 3,
+              limited_users: 1,
+              users: [
+                {
+                  user_id: 1,
+                  username: 'root',
+                  display_name: 'Admin',
+                  used_tokens: 800,
+                  exempt: true,
+                  limited: false,
+                },
+                {
+                  user_id: 42,
+                  username: 'alice',
+                  display_name: 'Alice',
+                  used_tokens: 600,
+                  exempt: false,
+                  limited: true,
+                },
+                {
+                  user_id: 44,
+                  username: '',
+                  display_name: '',
+                  used_tokens: 100,
+                  exempt: false,
+                  limited: false,
+                },
+              ],
+            },
+          },
+        }
+      }
+      return { data: { success: true, data: [] } }
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    await renderSettings()
+
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts[0]).toHaveTextContent('Failed to load daily token usage')
+    await user.click(screen.getAllByRole('button', { name: 'Retry' })[0])
+
+    expect(await screen.findByText('3 users')).toBeVisible()
+    expect(screen.getByText('1 limited')).toBeVisible()
+    expect(screen.getByText('1,500 / 2,000')).toBeVisible()
+    expect(screen.getByText('Admin')).toBeVisible()
+    expect(screen.getByText('Exempt')).toBeVisible()
+    expect(screen.getByText('600 / 500')).toBeVisible()
+    expect(screen.getByText('Limit reached')).toBeVisible()
+    expect(screen.getByText('UID 44')).toBeVisible()
+
+    // Filter narrows the user table by UID or username.
+    const filter = screen.getByLabelText('Filter by UID or username')
+    await user.type(filter, 'alice')
+    expect(screen.getByText('Alice')).toBeVisible()
+    expect(screen.queryByText('Admin')).not.toBeInTheDocument()
+    await user.clear(filter)
+    await user.type(filter, 'missing')
+    expect(screen.getByText('No matching users.')).toBeVisible()
+
+    // Saving a daily token option refetches daily usage.
+    await user.click(
+      screen.getByRole('switch', {
+        name: 'Enable site-wide daily token limit',
+      })
+    )
+    expect(screen.getByText('Unsaved')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(
+        get.mock.calls.filter(
+          ([url]) => url === '/api/option/daily_token_usage'
+        )
+      ).toHaveLength(3)
+    )
   })
 
   const schema = createModelTokenLimitsSchema((key) => key)

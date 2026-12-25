@@ -451,3 +451,12 @@ func GetSiteModelTokenLimitStatuses(c *gin.Context) {
 	}
 	common.ApiSuccess(c, statuses)
 }
+
+func GetDailyTokenUsage(c *gin.Context) {
+	summary, err := model.GetDailyTokenUsageSummary(c.Request.Context(), time.Now())
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load daily token usage"))
+		return
+	}
+	common.ApiSuccess(c, summary)
+}
