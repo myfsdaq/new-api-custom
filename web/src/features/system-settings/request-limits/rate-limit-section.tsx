@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQueryClient } from '@tanstack/react-query'
 import { Code2, Palette } from 'lucide-react'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
@@ -46,7 +47,10 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
-import { createModelTokenLimitsSchema } from './lib/model-token-limits'
+import {
+  createModelTokenLimitsSchema,
+  MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
+} from './lib/model-token-limits'
 import { ModelTokenLimits } from './model-token-limits'
 import { RateLimitVisualEditor } from './rate-limit-visual-editor'
 
@@ -102,6 +106,7 @@ type RateLimitSectionProps = {
 
 export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const updateOption = useUpdateOption()
   const [useVisualEditor, setUseVisualEditor] = useState(true)
 
@@ -137,6 +142,11 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
           })
         }
         return
+      }
+      if (key === 'SiteModelTokenLimits') {
+        await queryClient.invalidateQueries({
+          queryKey: MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
+        })
       }
     }
     form.reset(values)

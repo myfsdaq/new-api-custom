@@ -156,6 +156,16 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, config))
 			start := time.Date(2026, 12, 24, 10, 0, 0, 0, time.FixedZone("CST", 8*3600))
 			end := start.Add(24 * time.Hour)
+			assertStatuses := func(at time.Time, want []SiteModelTokenLimitStatus) {
+				t.Helper()
+				got, err := ListSiteModelTokenLimitStatuses(t.Context(), at)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+			assertStatuses(start, []SiteModelTokenLimitStatus{
+				{Model: "A", Limit: 100},
+				{Model: "b", Limit: 1},
+			})
 			request := func(name string, at, wantReset time.Time) *gin.Context {
 				t.Helper()
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -178,13 +188,28 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 			wg.Go(func() { RecordConsumeLog(second, 2, RecordConsumeLogParams{PromptTokens: 50, CompletionTokens: 10}) })
 			wg.Wait()
 			request("a", start.Add(14*time.Hour), end) // Local midnight cannot reset the model.
+			assertStatuses(start.Add(14*time.Hour), []SiteModelTokenLimitStatus{
+				{Model: "A", Limit: 100, UsedTokens: 100, StartedAt: start.UnixMilli(), ResetAt: end.UnixMilli(), Limited: true},
+				{Model: "b", Limit: 1},
+			})
 			request("other", start.Add(15*time.Hour), allowed)
 			b := request("b", start.Add(16*time.Hour), allowed)
 			RecordConsumeLog(b, 1, RecordConsumeLogParams{CompletionTokens: 1})
 			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, `[{"model":"a","limit":101}]`))
+			assertStatuses(start.Add(17*time.Hour), []SiteModelTokenLimitStatus{
+				{Model: "a", Limit: 101, UsedTokens: 100, StartedAt: start.UnixMilli(), ResetAt: end.UnixMilli(), Limited: false},
+			})
 			request("a", start.Add(17*time.Hour), allowed)
+			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, `[{"model":"a","limit":50}]`))
+			assertStatuses(start.Add(17*time.Hour), []SiteModelTokenLimitStatus{
+				{Model: "a", Limit: 50, UsedTokens: 100, StartedAt: start.UnixMilli(), ResetAt: end.UnixMilli(), Limited: true},
+			})
 			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, config))
 			request("a", end.Add(-time.Millisecond), end)
+			assertStatuses(end, []SiteModelTokenLimitStatus{
+				{Model: "A", Limit: 100},
+				{Model: "b", Limit: 1, UsedTokens: 1, StartedAt: start.Add(16 * time.Hour).UnixMilli(), ResetAt: end.Add(16 * time.Hour).UnixMilli(), Limited: true},
+			})
 			request("a", end, allowed)
 			RecordConsumeLog(late, 2, RecordConsumeLogParams{PromptTokens: 100})
 			request("a", end.Add(time.Second), allowed)
@@ -198,10 +223,13 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 			// model still works without consulting the database.
 			_, err = CheckSiteModelTokenLimit(first, "a", next)
 			assert.ErrorIs(t, err, context.Canceled)
+			_, err = ListSiteModelTokenLimitStatuses(canceled, next)
+			assert.ErrorIs(t, err, context.Canceled)
 			_, err = CheckSiteModelTokenLimit(first, "other", next)
 			assert.NoError(t, err)
 			require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, `[]`))
 			request("a", next.Add(time.Minute), allowed)
+			assertStatuses(next.Add(time.Minute), []SiteModelTokenLimitStatus{})
 		})
 	}
 }

@@ -30,6 +30,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { formatTimestampToDate } from '@/lib/format'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { getOptionValue } from '../../hooks/use-system-options'
@@ -58,7 +59,13 @@ let testI18n: i18n
 function Fixture(props: { limits?: string }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [client] = useState(
-    () => new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      })
   )
   return (
     <I18nextProvider i18n={testI18n}>
@@ -100,6 +107,7 @@ beforeEach(async () => {
     interpolation: { escapeValue: false },
   })
   vi.restoreAllMocks()
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
 })
 
 describe('Site-wide model token limits', () => {
@@ -206,6 +214,130 @@ describe('Site-wide model token limits', () => {
       'Invalid model token limits'
     )
     expect(screen.getByLabelText('Model name')).toHaveValue('imagen@0012')
+  })
+
+  it('shows limited, active, idle, and unsaved model states with reset times', async () => {
+    const futureReset = Date.now() + 2 * 60 * 60 * 1000
+    const startedAt = futureReset - 24 * 60 * 60 * 1000
+    const activeReset = Date.now() + 6 * 60 * 60 * 1000
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: [
+          {
+            model: 'kimi-k3.1-pro',
+            limit: 100,
+            used_tokens: 100,
+            started_at: startedAt,
+            reset_at: futureReset,
+            limited: true,
+          },
+          {
+            model: 'gpt-5',
+            limit: 1000,
+            used_tokens: 250,
+            started_at: activeReset - 24 * 60 * 60 * 1000,
+            reset_at: activeReset,
+            limited: false,
+          },
+          {
+            model: 'claude-4',
+            limit: 500,
+            used_tokens: 0,
+            started_at: 0,
+            reset_at: 0,
+            limited: false,
+          },
+        ],
+      },
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    await renderSettings(
+      '[{"model":"kimi-k3.1-pro","limit":100},{"model":"gpt-5","limit":1000},{"model":"claude-4","limit":500}]'
+    )
+
+    expect(await screen.findByText('1 limited')).toBeVisible()
+    expect(screen.getByText('Limit reached')).toBeVisible()
+    expect(screen.getByText('100 / 100')).toBeVisible()
+    expect(
+      screen.getByText(
+        new RegExp(
+          `Resets at ${formatTimestampToDate(futureReset, 'milliseconds').replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
+        )
+      )
+    ).toBeVisible()
+    expect(screen.getByText('Active')).toBeVisible()
+    expect(screen.getByText('250 / 1,000')).toBeVisible()
+    expect(screen.getByText('Not started')).toBeVisible()
+    expect(
+      screen.getByText('No active window. Starts on the next request.')
+    ).toBeVisible()
+
+    // Editing a saved limit keeps server-enforced status until saved.
+    const kimiLimit = screen.getAllByLabelText('Token limit per 24 hours')[0]
+    await user.clear(kimiLimit)
+    await user.type(kimiLimit, '200')
+    expect(screen.getByText('Limit reached')).toBeVisible()
+    expect(screen.getByText('Unsaved')).toBeVisible()
+    expect(screen.getByText('100 / 100')).toBeVisible()
+
+    // Adding an unsaved row marks it as not yet tracked.
+    await user.click(screen.getByRole('button', { name: 'Add model' }))
+    await user.type(screen.getAllByLabelText('Model name')[3], 'new-model')
+    expect(screen.getByText('Not saved')).toBeVisible()
+    expect(screen.getByText('Save to start tracking this model.')).toBeVisible()
+
+    // Refresh calls the status endpoint again.
+    await user.click(screen.getByRole('button', { name: 'Refresh status' }))
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+
+    // Saving model limits invalidates and refetches status.
+    await user.click(
+      screen.getAllByRole('button', { name: 'Delete Model 4' })[0]
+    )
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+  })
+
+  it('shows a retryable error banner without blocking editing when status loading fails', async () => {
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValueOnce({
+        data: {
+          success: false,
+          message_key: 'Failed to load model token limit statuses',
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: [
+            {
+              model: 'kimi-k3.1-pro',
+              limit: 100,
+              used_tokens: 0,
+              started_at: 0,
+              reset_at: 0,
+              limited: false,
+            },
+          ],
+        },
+      })
+    const user = userEvent.setup()
+    await renderSettings('[{"model":"kimi-k3.1-pro","limit":100}]')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Failed to load model token limit statuses'
+    )
+    expect(screen.getByLabelText('Model name')).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Not started')).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(get).toHaveBeenCalledTimes(2)
   })
 
   const schema = createModelTokenLimitsSchema((key) => key)

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -440,4 +441,13 @@ func UpdateOption(c *gin.Context) {
 		"success": true,
 		"message": "",
 	})
+}
+
+func GetSiteModelTokenLimitStatuses(c *gin.Context) {
+	statuses, err := model.ListSiteModelTokenLimitStatuses(c.Request.Context(), time.Now())
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load model token limit statuses"))
+		return
+	}
+	common.ApiSuccess(c, statuses)
 }

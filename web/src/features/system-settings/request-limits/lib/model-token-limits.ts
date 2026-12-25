@@ -18,8 +18,35 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { api } from '@/lib/api'
+
 export const MAX_LIMITED_MODELS = 1000
 export const MAX_MODEL_TOKENS = 1_000_000_000_000
+export const MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY = [
+  'site-model-token-limit-statuses',
+] as const
+
+export type ModelTokenLimitStatus = {
+  model: string
+  limit: number
+  used_tokens: number
+  started_at: number
+  reset_at: number
+  limited: boolean
+}
+
+export async function getModelTokenLimitStatuses(): Promise<{
+  success: boolean
+  message?: string
+  message_key?: string
+  data?: ModelTokenLimitStatus[]
+}> {
+  const res = await api.get('/api/option/model_token_limits/status', {
+    disableDuplicate: true,
+  })
+  return res.data
+}
+
 const encoder = new TextEncoder()
 
 export function createModelTokenLimitsSchema(t: (key: string) => string) {

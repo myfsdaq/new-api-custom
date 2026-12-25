@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"encoding/hex"
 	"strings"
 	"sync/atomic"
@@ -18,8 +19,10 @@ import (
 )
 
 const (
-	siteModelTokenLimitsOption       = "SiteModelTokenLimits"
-	maxModelTokenLimit         int64 = 1_000_000_000_000
+	siteModelTokenLimitsOption         = "SiteModelTokenLimits"
+	maxModelTokenLimit           int64 = 1_000_000_000_000
+	siteModelTokenWindowDuration       = 24 * time.Hour
+	siteModelTokenQueryBatchSize       = 500
 )
 
 // One durable window per configured model, shared by all users and nodes.
@@ -30,27 +33,115 @@ type siteModelTokenWindow struct {
 	UsedTokens int64  `gorm:"not null"`
 }
 
+type siteModelTokenLimitRule struct {
+	model string
+	key   string
+	limit int64
+}
+
+// SiteModelTokenLimitStatus exposes the live window state for a configured model.
+type SiteModelTokenLimitStatus struct {
+	Model      string `json:"model"`
+	Limit      int64  `json:"limit"`
+	UsedTokens int64  `json:"used_tokens"`
+	StartedAt  int64  `json:"started_at"`
+	ResetAt    int64  `json:"reset_at"`
+	Limited    bool   `json:"limited"`
+}
+
 var siteModelTokenLimits atomic.Pointer[map[string]int64]
 
-func parseSiteModelTokenLimits(value string) (map[string]int64, error) {
-	var rules []struct {
+func parseSiteModelTokenLimitRules(value string) ([]siteModelTokenLimitRule, error) {
+	var rawRules []struct {
 		Model string `json:"model"`
 		Limit int64  `json:"limit"`
 	}
-	if err := common.UnmarshalJsonStr(value, &rules); err != nil || rules == nil || len(rules) > 1000 {
+	if err := common.UnmarshalJsonStr(value, &rawRules); err != nil || rawRules == nil || len(rawRules) > 1000 {
 		return nil, common.NewMessage("Invalid model token limits")
+	}
+	rules := make([]siteModelTokenLimitRule, 0, len(rawRules))
+	seen := make(map[string]struct{}, len(rawRules))
+	for _, rule := range rawRules {
+		name := strings.TrimSpace(rule.Model)
+		key := strings.ToLower(name)
+		_, duplicate := seen[key]
+		if name == "" || len(name) > 191 || strings.ContainsFunc(name, unicode.IsControl) ||
+			kitreasoning.ParseModelModifiers(name).HasModifiers() || duplicate || rule.Limit < 1 || rule.Limit > maxModelTokenLimit {
+			return nil, common.NewMessage("Invalid model token limits")
+		}
+		seen[key] = struct{}{}
+		rules = append(rules, siteModelTokenLimitRule{
+			model: name,
+			key:   key,
+			limit: rule.Limit,
+		})
+	}
+	return rules, nil
+}
+
+func parseSiteModelTokenLimits(value string) (map[string]int64, error) {
+	rules, err := parseSiteModelTokenLimitRules(value)
+	if err != nil {
+		return nil, err
 	}
 	limits := make(map[string]int64, len(rules))
 	for _, rule := range rules {
-		name := strings.TrimSpace(rule.Model)
-		key := strings.ToLower(name)
-		if name == "" || len(name) > 191 || strings.ContainsFunc(name, unicode.IsControl) ||
-			kitreasoning.ParseModelModifiers(name).HasModifiers() || limits[key] != 0 || rule.Limit < 1 || rule.Limit > maxModelTokenLimit {
-			return nil, common.NewMessage("Invalid model token limits")
-		}
-		limits[key] = rule.Limit
+		limits[rule.key] = rule.limit
 	}
 	return limits, nil
+}
+
+// ListSiteModelTokenLimitStatuses returns the active 24-hour window state for
+// each configured model without creating or resetting any window.
+func ListSiteModelTokenLimitStatuses(ctx context.Context, now time.Time) ([]SiteModelTokenLimitStatus, error) {
+	common.OptionMapRWMutex.RLock()
+	raw := common.OptionMap[siteModelTokenLimitsOption]
+	common.OptionMapRWMutex.RUnlock()
+	if strings.TrimSpace(raw) == "" {
+		return []SiteModelTokenLimitStatus{}, nil
+	}
+	rules, err := parseSiteModelTokenLimitRules(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(rules) == 0 {
+		return []SiteModelTokenLimitStatus{}, nil
+	}
+
+	modelKeys := make([]string, len(rules))
+	for i, rule := range rules {
+		modelKeys[i] = hex.EncodeToString(common.Sha256Raw([]byte(rule.key)))
+	}
+	db := DB.WithContext(ctx)
+	windowsByKey := make(map[string]siteModelTokenWindow, len(rules))
+	// Batch IN lookups to stay below SQLite's historical 999 bind parameter limit.
+	for start := 0; start < len(modelKeys); start += siteModelTokenQueryBatchSize {
+		end := min(start+siteModelTokenQueryBatchSize, len(modelKeys))
+		var windows []siteModelTokenWindow
+		if err := db.Where("model_key IN ?", modelKeys[start:end]).Find(&windows).Error; err != nil {
+			return nil, err
+		}
+		for _, window := range windows {
+			windowsByKey[window.ModelKey] = window
+		}
+	}
+
+	expiredBefore := now.Add(-siteModelTokenWindowDuration).UnixMilli()
+	statuses := make([]SiteModelTokenLimitStatus, 0, len(rules))
+	for i, rule := range rules {
+		status := SiteModelTokenLimitStatus{
+			Model: rule.model,
+			Limit: rule.limit,
+		}
+		if window, ok := windowsByKey[modelKeys[i]]; ok && window.StartedAt > expiredBefore {
+			status.UsedTokens = window.UsedTokens
+			status.StartedAt = window.StartedAt
+			status.ResetAt = time.UnixMilli(window.StartedAt).Add(siteModelTokenWindowDuration).UnixMilli()
+			status.Limited = window.UsedTokens >= rule.limit
+		}
+		statuses = append(statuses, status)
+	}
+	return statuses, nil
 }
 
 // CheckSiteModelTokenLimit returns the reset time only for a rejected request.
@@ -82,7 +173,7 @@ func CheckSiteModelTokenLimit(c *gin.Context, modelName string, now time.Time) (
 	if result.Error != nil {
 		return time.Time{}, result.Error
 	}
-	if result.RowsAffected == 0 || window.StartedAt <= now.Add(-24*time.Hour).UnixMilli() {
+	if result.RowsAffected == 0 || window.StartedAt <= now.Add(-siteModelTokenWindowDuration).UnixMilli() {
 		// Concurrent first requests may race. Only the first insert or the
 		// conditional rollover wins. Always read back that winner's window.
 		if result.RowsAffected == 0 {
@@ -99,7 +190,7 @@ func CheckSiteModelTokenLimit(c *gin.Context, modelName string, now time.Time) (
 		}
 	}
 	if window.UsedTokens >= limit {
-		return time.UnixMilli(window.StartedAt).Add(24 * time.Hour), nil
+		return time.UnixMilli(window.StartedAt).Add(siteModelTokenWindowDuration), nil
 	}
 	common.SetContextKey(c, constant.ContextKeySiteModelTokenWindow, window)
 	return time.Time{}, nil
