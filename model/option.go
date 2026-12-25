@@ -64,6 +64,7 @@ func InitOptionMap() {
 	common.OptionMap["ClientRestrictionPresets"] = common.ClientRestrictionPresets
 	common.OptionMap["ClientRestrictionPatterns"] = common.ClientRestrictionPatterns
 	common.OptionMap["ClientRestrictionExemptions"] = common.ClientRestrictionExemptions
+	common.OptionMap["HideUpstreamErrorDetails"] = strconv.FormatBool(common.HideUpstreamErrorDetails)
 	common.OptionMap["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
 	common.OptionMap["LogConsumeEnabled"] = strconv.FormatBool(common.LogConsumeEnabled)
@@ -508,6 +509,8 @@ func updateOptionMap(key string, value string) (err error) {
 			common.SiteDailyTokenLimitEnabled = boolValue
 		case "ClientRestrictionEnabled":
 			common.SetClientRestrictionEnabled(boolValue)
+		case "HideUpstreamErrorDetails":
+			common.HideUpstreamErrorDetails = boolValue
 		case "EmailDomainRestrictionEnabled":
 			common.EmailDomainRestrictionEnabled = boolValue
 		case "EmailAliasRestrictionEnabled":

@@ -273,6 +273,10 @@ func TestRelayKeepAliveHonorsStreamSettings(t *testing.T) {
 }
 
 func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
+	oldHide := common.HideUpstreamErrorDetails
+	common.HideUpstreamErrorDetails = false
+	t.Cleanup(func() { common.HideUpstreamErrorDetails = oldHide })
+
 	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
 		t.Run(string(format), func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -283,7 +287,7 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://provider.example")
 			common.SetContextKey(c, constant.ContextKeyUpstreamRequestOrigin, "https://provider.example")
 			apiError := types.NewErrorWithStatusCode(errors.New("upstream rejected input at https://provider.example/v1/messages"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest)
-			writeRelayStreamError(c, format, apiError)
+			writeRelayStreamError(c, format, apiError, nil)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
 			require.Contains(t, recorder.Body.String(), "upstream rejected input")
@@ -296,6 +300,35 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 				require.Contains(t, recorder.Body.String(), "event: error\n")
 			} else {
 				require.Contains(t, recorder.Body.String(), "data: [DONE]")
+			}
+		})
+	}
+}
+
+func TestRelayStreamErrorHidesUpstreamDetails(t *testing.T) {
+	oldHide := common.HideUpstreamErrorDetails
+	common.HideUpstreamErrorDetails = true
+	t.Cleanup(func() { common.HideUpstreamErrorDetails = oldHide })
+
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
+		t.Run(string(format), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/stream", nil)
+			c.Set(common.RequestIdKey, "req-stream-429")
+			helper.SetEventStreamHeaders(c)
+			require.NoError(t, helper.PingData(c))
+			apiError := types.NewErrorWithStatusCode(
+				errors.New(`ModelArts.81101 officeace_model_error org-secret <ak-secret> https://platform.moonshot.cn/docs`),
+				types.ErrorCodeBadResponseStatusCode,
+				http.StatusTooManyRequests,
+				types.ErrOptionWithUpstream(),
+			)
+			writeRelayStreamError(c, format, apiError, nil)
+			body := recorder.Body.String()
+			require.Contains(t, body, "Rate limit exceeded. Please try again later. (request id: req-stream-429)")
+			for _, leaked := range []string{"ModelArts", "officeace_model_error", "org-secret", "ak-secret", "moonshot.cn"} {
+				require.NotContains(t, body, leaked)
 			}
 		})
 	}

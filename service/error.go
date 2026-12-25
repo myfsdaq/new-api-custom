@@ -85,7 +85,7 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 }
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
-	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode, types.ErrOptionWithUpstream())
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -117,7 +117,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		// General format error (OpenAI, Anthropic, Gemini, etc.)
 		oaiError := errResponse.TryToOpenAIError()
 		if oaiError != nil {
-			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
+			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode, types.ErrOptionWithUpstream())
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
 			}
@@ -130,11 +130,88 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		// raw body so the upstream failure remains diagnosable.
 		logger.LogError(ctx, common.LogText("bad response status code %d with empty error message, body: %s", resp.StatusCode, responseBodyPreview))
 	}
-	newApiErr = types.NewOpenAIError(errors.New(message), types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	newApiErr = types.NewOpenAIError(errors.New(message), types.ErrorCodeBadResponseStatusCode, resp.StatusCode, types.ErrOptionWithUpstream())
 	if showBodyWhenFail {
 		newApiErr.Err = buildErrWithBody(newApiErr.Error())
 	}
 	return
+}
+
+// IsUpstreamError reports whether err originated from an upstream channel call.
+func IsUpstreamError(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	if err.IsUpstream() {
+		return true
+	}
+	switch err.GetErrorCode() {
+	case types.ErrorCodeDoRequestFailed,
+		types.ErrorCodeReadResponseBodyFailed,
+		types.ErrorCodeBadResponseStatusCode,
+		types.ErrorCodeBadResponse,
+		types.ErrorCodeBadResponseBody,
+		types.ErrorCodeEmptyResponse,
+		types.ErrorCodeAwsInvokeError:
+		return true
+	default:
+		return false
+	}
+}
+
+func genericUpstreamError(statusCode int) (string, string, types.ErrorCode) {
+	switch statusCode {
+	case http.StatusBadRequest:
+		return "Invalid request. Please check your parameters and try again.", "invalid_request_error", types.ErrorCodeBadResponseStatusCode
+	case http.StatusUnauthorized:
+		return "Authentication failed. Please try again later.", "authentication_error", types.ErrorCodeBadResponseStatusCode
+	case http.StatusForbidden:
+		return "Request was rejected. Please try again later.", "permission_error", types.ErrorCodeBadResponseStatusCode
+	case http.StatusNotFound:
+		return "Requested model or resource is unavailable.", "not_found_error", types.ErrorCodeBadResponseStatusCode
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return "Request timed out. Please try again later.", "timeout_error", types.ErrorCodeBadResponseStatusCode
+	case http.StatusRequestEntityTooLarge:
+		return "Request payload is too large.", "invalid_request_error", types.ErrorCodeBadResponseStatusCode
+	case http.StatusTooManyRequests:
+		return "Rate limit exceeded. Please try again later.", "rate_limit_error", types.ErrorCodeBadResponseStatusCode
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, 529:
+		return "Service is temporarily unavailable. Please try again later.", "server_error", types.ErrorCodeBadResponseStatusCode
+	default:
+		if statusCode >= http.StatusInternalServerError {
+			return "Service is temporarily unavailable. Please try again later.", "server_error", types.ErrorCodeBadResponseStatusCode
+		}
+		return "Request failed. Please try again later.", string(types.ErrorTypeUpstreamError), types.ErrorCodeBadResponseStatusCode
+	}
+}
+
+// FormatClientError prepares an error for downstream responses without mutating
+// err. When HideUpstreamErrorDetails is enabled, upstream errors are replaced
+// with a status-based message plus the request id for admin log lookup.
+func FormatClientError(err *types.NewAPIError, requestID string) *types.NewAPIError {
+	if err == nil {
+		return nil
+	}
+	if common.HideUpstreamErrorDetails && IsUpstreamError(err) {
+		statusCode := err.StatusCode
+		if statusCode <= 0 {
+			statusCode = http.StatusBadGateway
+		}
+		message, errType, errCode := genericUpstreamError(statusCode)
+		if requestID != "" {
+			message = common.MessageWithRequestId(message, requestID)
+		}
+		return types.WithOpenAIError(types.OpenAIError{
+			Message: message,
+			Type:    errType,
+			Code:    errCode,
+		}, statusCode, types.ErrOptionWithUpstream())
+	}
+	formatted := *err
+	if requestID != "" {
+		formatted.SetMessage(common.MessageWithRequestId(err.Error(), requestID))
+	}
+	return &formatted
 }
 
 func ResetStatusCode(newApiErr *types.NewAPIError, statusCodeMappingStr string) {

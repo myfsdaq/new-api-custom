@@ -806,6 +806,10 @@ func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
 }
 
 func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing.T) {
+	oldHide := common.HideUpstreamErrorDetails
+	common.HideUpstreamErrorDetails = false
+	t.Cleanup(func() { common.HideUpstreamErrorDetails = oldHide })
+
 	for _, tc := range []struct {
 		name, upstream, wantType, wantMessage string
 		status                                int

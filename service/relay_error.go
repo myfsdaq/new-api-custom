@@ -1,6 +1,8 @@
 package service
 
 import (
+	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -92,9 +94,25 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}
-	other.SetPublic("error_type", err.GetErrorType())
-	other.SetPublic("error_code", err.GetErrorCode())
 	other.SetPublic("status_code", err.StatusCode)
+	rawContent := err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...)
+	logContent := rawContent
+	if common.HideUpstreamErrorDetails && IsUpstreamError(err) {
+		statusCode := err.StatusCode
+		if statusCode <= 0 {
+			statusCode = http.StatusBadGateway
+		}
+		genericMsg, errType, errCode := genericUpstreamError(statusCode)
+		logContent = fmt.Sprintf("status_code=%d, %s", statusCode, genericMsg)
+		other.SetPublic("error_type", errType)
+		other.SetPublic("error_code", errCode)
+		other.SetAdmin("raw_error", rawContent)
+		other.SetAdmin("raw_error_type", err.GetErrorType())
+		other.SetAdmin("raw_error_code", err.GetErrorCode())
+	} else {
+		other.SetPublic("error_type", err.GetErrorType())
+		other.SetPublic("error_code", err.GetErrorCode())
+	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
 	AppendResponseModelLogInfo(relayInfo, other)
@@ -104,5 +122,5 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
-	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, logContent, tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }

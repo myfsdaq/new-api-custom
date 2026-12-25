@@ -94,6 +94,7 @@ type NewAPIError struct {
 	Err            error
 	RelayError     any
 	skipRetry      bool
+	upstream       bool
 	recordErrorLog *bool
 	errorType      ErrorType
 	errorCode      ErrorCode
@@ -390,6 +391,16 @@ func ErrOptionWithSkipRetry() NewAPIErrorOptions {
 	return func(e *NewAPIError) {
 		e.skipRetry = true
 	}
+}
+
+func ErrOptionWithUpstream() NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.upstream = true
+	}
+}
+
+func (e *NewAPIError) IsUpstream() bool {
+	return e != nil && e.upstream
 }
 
 func ErrOptionWithNoRecordErrorLog() NewAPIErrorOptions {

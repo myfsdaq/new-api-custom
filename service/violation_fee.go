@@ -45,7 +45,11 @@ func WrapAsViolationFeeGrokCSAM(err *types.NewAPIError) *types.NewAPIError {
 	oai := err.ToOpenAIError()
 	oai.Type = string(types.ErrorCodeViolationFeeGrokCSAM)
 	oai.Code = string(types.ErrorCodeViolationFeeGrokCSAM)
-	return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+	opts := []types.NewAPIErrorOptions{types.ErrOptionWithSkipRetry()}
+	if err.IsUpstream() {
+		opts = append(opts, types.ErrOptionWithUpstream())
+	}
+	return types.WithOpenAIError(oai, err.StatusCode, opts...)
 }
 
 // NormalizeViolationFeeError ensures:
@@ -64,7 +68,11 @@ func NormalizeViolationFeeError(err *types.NewAPIError) *types.NewAPIError {
 
 	if IsViolationFeeCode(err.GetErrorCode()) {
 		oai := err.ToOpenAIError()
-		return types.WithOpenAIError(oai, err.StatusCode, types.ErrOptionWithSkipRetry())
+		opts := []types.NewAPIErrorOptions{types.ErrOptionWithSkipRetry()}
+		if err.IsUpstream() {
+			opts = append(opts, types.ErrOptionWithUpstream())
+		}
+		return types.WithOpenAIError(oai, err.StatusCode, opts...)
 	}
 
 	return err
