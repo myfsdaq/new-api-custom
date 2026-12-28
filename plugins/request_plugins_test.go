@@ -1443,10 +1443,20 @@ func TestContentModerationImagesAndDocuments(t *testing.T) {
 	require.Nil(t, result.Rejected)
 	assert.Equal(t, []string{`["Please read.","The plan"]`}, inputs)
 
-	// A message with only an image is checked; a flagged image rejects.
+	// A message with only an image is checked; a flagged image rejects with safe metadata evidence.
 	inputs, flagImages = nil, true
 	result = dryRunBuiltIn(t, "content-moderation", map[string]any{"url": url}, `{"model":"gpt","messages":[{"role":"user","content":[`+tinyImage+`]}]}`)
 	require.NotNil(t, result.Rejected)
 	assert.Equal(t, "moderation.flagged", result.Rejected.Code)
 	assert.Equal(t, []string{`[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]`}, inputs)
+	require.NotNil(t, result.Rejected.Evidence)
+	require.Len(t, result.Rejected.Evidence.Input, 1)
+	assert.Contains(t, result.Rejected.Evidence.Input[0], "[image mime=image/png")
+	assert.NotContains(t, result.Rejected.Evidence.Input[0], "iVBORw0KGgo=")
+
+	// Duplicate remote image URLs in one message are sent only once.
+	inputs, flagImages = nil, false
+	result = dryRunBuiltIn(t, "content-moderation", map[string]any{"url": url}, `{"model":"gpt","messages":[{"role":"user","content":[`+remote+`,`+remote+`]}]}`)
+	require.Nil(t, result.Rejected)
+	assert.Equal(t, []string{`[{"type":"image_url","image_url":{"url":"https://example.com/cat.png"}}]`}, inputs)
 }

@@ -20,9 +20,11 @@ import { dataScheme as vchartDefaultDataScheme } from '@visactor/vchart/esm/them
 
 import { MAX_CHART_TREND_POINTS } from '@/features/dashboard/constants'
 import type {
+  DashboardMetric,
   QuotaDataItem,
   ProcessedChartData,
   ProcessedUserChartData,
+  UserChartMetric,
   UserConsumptionStats,
 } from '@/features/dashboard/types'
 import { getCurrencyDisplay } from '@/lib/currency'
@@ -72,15 +74,19 @@ export function processChartData(
   data: QuotaDataItem[],
   timeGranularity: TimeGranularity = 'day',
   t?: TFunction,
-  chartCornerRadius?: number
+  chartCornerRadius?: number,
+  metric: DashboardMetric = 'quota'
 ): ProcessedChartData {
   const tt: TFunction = t ?? ((x) => x)
   const otherLabel = tt('Other')
+  const isTokensMetric = metric === 'tokens'
 
   const formatInt = (value: number) =>
     Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
   const formatQuotaValue = (value: number) => renderQuotaCompat(value, 4)
   const formatQuotaTotal = (value: number) => renderQuotaCompat(value, 2)
+  const formatMetricValue = (value: number) =>
+    isTokensMetric ? formatInt(value) : formatQuotaValue(value)
 
   const MAX_TOOLTIP_MODELS = 15
   const isOtherTooltipKey = (key: string) =>
@@ -107,7 +113,7 @@ export function processChartData(
           sum =
             Number((array[i].datum as Record<string, unknown>)?.TimeSum) || sum
         }
-        array[i].value = formatQuotaValue(v)
+        array[i].value = formatMetricValue(v)
       }
 
       if (collapseOverflow && array.length > MAX_TOOLTIP_MODELS) {
@@ -115,17 +121,18 @@ export function processChartData(
         const otherSum = [
           ...modelItems.slice(MAX_TOOLTIP_MODELS),
           ...otherItems,
-        ].reduce((sum, item) => {
-          const raw = item.datum
-            ? Number((item.datum as Record<string, unknown>)?.rawQuota) || 0
+        ].reduce((acc, item) => {
+          const datum = item.datum as Record<string, unknown> | undefined
+          const raw = datum
+            ? Number(isTokensMetric ? datum.rawTokens : datum.rawQuota) || 0
             : 0
-          return sum + raw
+          return acc + raw
         }, 0)
         array = [
           ...visible,
           {
             key: otherLabel,
-            value: formatQuotaValue(otherSum),
+            value: formatMetricValue(otherSum),
             hasShape: true,
             shapeType: 'square',
             shapeFill: otherTooltipColor,
@@ -137,7 +144,7 @@ export function processChartData(
 
       array.unshift({
         key: tt('Total:'),
-        value: formatQuotaValue(sum),
+        value: formatMetricValue(sum),
       })
       return array
     }
@@ -209,6 +216,8 @@ export function processChartData(
         },
       },
       totalQuotaDisplay: formatQuotaTotal(0),
+      totalTokensDisplay: formatInt(0),
+      hasQuotaData: false,
       totalCountDisplay: formatInt(0),
     }
   }
@@ -312,6 +321,10 @@ export function processChartData(
     (sum, x) => sum + (Number(x.quota) || 0),
     0
   )
+  const totalTokensRaw = [...modelTotalsMap.values()].reduce(
+    (sum, x) => sum + (Number(x.tokens) || 0),
+    0
+  )
 
   // Pie chart (model call count proportion)
   const pieValues = [...modelTotalsMap.entries()]
@@ -321,11 +334,12 @@ export function processChartData(
     }))
     .sort((a, b) => b.value - a.value)
 
-  // Stacked bar: model quota distribution (quota -> USD)
+  // Stacked bar: model quota or token distribution
   const lineValues: Array<{
     Time: string
     Model: string
     rawQuota: number
+    rawTokens: number
     Usage: number
     TimeSum: number
   }> = []
@@ -334,52 +348,77 @@ export function processChartData(
     let timeData = sortedModels.map((model) => {
       const stats = timeModelMap.get(time)?.get(model)
       const rawQuota = Number(stats?.quota) || 0
+      const rawTokens = Number(stats?.tokens) || 0
       const usd = rawQuota ? rawQuota / quotaPerUnit : 0
-      // Match legacy frontend getQuotaWithUnit(..., 4)
-      const usage = usd ? Number(usd.toFixed(4)) : 0
+      let usage = 0
+      if (isTokensMetric) {
+        usage = rawTokens
+      } else if (usd) {
+        usage = Number(usd.toFixed(4))
+      }
       return {
         Time: time,
         Model: model,
         rawQuota,
+        rawTokens,
         Usage: usage,
         TimeSum: 0,
       }
     })
 
-    const timeSum = timeData.reduce((sum, item) => sum + item.rawQuota, 0)
-    timeData.sort((a, b) => b.rawQuota - a.rawQuota)
+    const timeSum = timeData.reduce(
+      (sum, item) => sum + (isTokensMetric ? item.rawTokens : item.rawQuota),
+      0
+    )
+    timeData.sort((a, b) =>
+      isTokensMetric ? b.rawTokens - a.rawTokens : b.rawQuota - a.rawQuota
+    )
     timeData = timeData.map((item) => ({ ...item, TimeSum: timeSum }))
     lineValues.push(...timeData)
   })
 
-  // Area chart: top models by quota + "Other" bucket (too many series = unreadable)
+  // Area chart: top models by selected metric + "Other" bucket
   const MAX_AREA_MODELS = 15
-  const rankedQuotaModels = [...modelTotalsMap.entries()]
+  const rankedMetricModels = [...modelTotalsMap.entries()]
     .map(([model, stats]) => ({
       Model: model,
-      Quota: Number(stats.quota) || 0,
+      Value: isTokensMetric
+        ? Number(stats.tokens) || 0
+        : Number(stats.quota) || 0,
     }))
-    .sort((a, b) => b.Quota - a.Quota)
+    .sort((a, b) => b.Value - a.Value)
   const topAreaModels = new Set(
-    rankedQuotaModels.slice(0, MAX_AREA_MODELS).map((m) => m.Model)
+    rankedMetricModels.slice(0, MAX_AREA_MODELS).map((m) => m.Model)
   )
 
   const areaValues: typeof lineValues = []
   chartTimes.forEach((time) => {
-    const buckets = new Map<string, { rawQuota: number; usage: number }>()
+    const buckets = new Map<
+      string,
+      { rawQuota: number; rawTokens: number; usage: number }
+    >()
     const modelMap = timeModelMap.get(time)
     let timeSum = 0
     sortedModels.forEach((model) => {
       const stats = modelMap?.get(model)
       const rawQuota = Number(stats?.quota) || 0
+      const rawTokens = Number(stats?.tokens) || 0
       const usd = rawQuota ? rawQuota / quotaPerUnit : 0
-      const usage = usd ? Number(usd.toFixed(4)) : 0
-      timeSum += rawQuota
+      let usage = 0
+      if (isTokensMetric) {
+        usage = rawTokens
+      } else if (usd) {
+        usage = Number(usd.toFixed(4))
+      }
+      timeSum += isTokensMetric ? rawTokens : rawQuota
       const key = topAreaModels.has(model) ? model : otherLabel
-      const prev = buckets.get(key) || { rawQuota: 0, usage: 0 }
+      const prev = buckets.get(key) || { rawQuota: 0, rawTokens: 0, usage: 0 }
       buckets.set(key, {
         rawQuota: prev.rawQuota + rawQuota,
-        usage: Number((prev.usage + usage).toFixed(4)),
+        rawTokens: prev.rawTokens + rawTokens,
+        usage: isTokensMetric
+          ? prev.usage + rawTokens
+          : Number((prev.usage + usage).toFixed(4)),
       })
     })
     for (const [model, vals] of buckets) {
@@ -387,6 +426,7 @@ export function processChartData(
         Time: time,
         Model: model,
         rawQuota: vals.rawQuota,
+        rawTokens: vals.rawTokens,
         Usage: vals.usage,
         TimeSum: timeSum,
       })
@@ -514,7 +554,10 @@ export function processChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.Model,
               value: (datum: Record<string, unknown>) =>
-                formatQuotaValue(Number(datum?.rawQuota) || 0),
+                formatMetricValue(
+                  Number(isTokensMetric ? datum?.rawTokens : datum?.rawQuota) ||
+                    0
+                ),
             },
           ],
         },
@@ -523,7 +566,8 @@ export function processChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.Model,
               value: (datum: Record<string, unknown>) =>
-                Number(datum?.rawQuota) || 0,
+                Number(isTokensMetric ? datum?.rawTokens : datum?.rawQuota) ||
+                0,
             },
           ],
           updateContent: makeTooltipDimensionUpdateContent(),
@@ -547,7 +591,10 @@ export function processChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.Model,
               value: (datum: Record<string, unknown>) =>
-                formatQuotaValue(Number(datum?.rawQuota) || 0),
+                formatMetricValue(
+                  Number(isTokensMetric ? datum?.rawTokens : datum?.rawQuota) ||
+                    0
+                ),
             },
           ],
         },
@@ -556,7 +603,8 @@ export function processChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.Model,
               value: (datum: Record<string, unknown>) =>
-                Number(datum?.rawQuota) || 0,
+                Number(isTokensMetric ? datum?.rawTokens : datum?.rawQuota) ||
+                0,
             },
           ],
           updateContent: makeTooltipDimensionUpdateContent({
@@ -690,6 +738,8 @@ export function processChartData(
       animation: true,
     },
     totalQuotaDisplay: formatQuotaTotal(totalQuotaRaw),
+    totalTokensDisplay: formatInt(totalTokensRaw),
+    hasQuotaData: totalQuotaRaw > 0,
     totalCountDisplay: formatInt(totalTimes),
   }
 }
@@ -711,20 +761,27 @@ export function processUserChartData(
   data: QuotaDataItem[],
   timeGranularity: TimeGranularity = 'day',
   t?: TFunction,
-  limit = 10
+  limit = 10,
+  metric: UserChartMetric = 'quota'
 ): ProcessedUserChartData {
   const tt: TFunction = t ?? ((x) => x)
   const { config } = getCurrencyDisplay()
   const quotaPerUnit = config.quotaPerUnit
 
-  const formatVal = (raw: number) => renderQuotaCompat(raw, 2)
+  const formatInt = (value: number) =>
+    Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
+  const formatVal = (raw: number) =>
+    metric === 'quota' ? renderQuotaCompat(raw, 2) : formatInt(raw)
+  const metricField = metric === 'quota' ? 'rawQuota' : 'metricValue'
 
   const emptyResult: ProcessedUserChartData = {
     userStats: [],
+    allUserStats: [],
+    hasQuotaData: false,
     spec_user_rank: {
       type: 'bar',
       data: [{ id: 'userRankData', values: [] }],
-      xField: 'rawQuota',
+      xField: metricField,
       yField: 'User',
       seriesField: 'User',
       direction: 'horizontal',
@@ -741,7 +798,7 @@ export function processUserChartData(
       type: 'area',
       data: [{ id: 'userTrendData', values: [] }],
       xField: 'Time',
-      yField: 'rawQuota',
+      yField: metricField,
       seriesField: 'User',
       title: {
         visible: true,
@@ -757,34 +814,58 @@ export function processUserChartData(
 
   if (!data || data.length === 0) return emptyResult
 
+  const getItemTokens = (item: QuotaDataItem) => {
+    const promptTokens = Number(item.prompt_tokens) || 0
+    const completionTokens = Number(item.completion_tokens) || 0
+    return (
+      Number(item.total_tokens) ||
+      promptTokens + completionTokens ||
+      Number(item.token_used) ||
+      0
+    )
+  }
+
+  const getUserMetric = (stats: UserConsumptionStats): number => {
+    if (metric === 'tokens') return stats.totalTokens
+    if (metric === 'requests') return stats.requests
+    return stats.quota
+  }
+
   const userStatsMap = new Map<string, UserConsumptionStats>()
   data.forEach((item) => {
     const username = item.username || 'unknown'
     const previous = userStatsMap.get(username)
     const promptTokens = Number(item.prompt_tokens) || 0
     const completionTokens = Number(item.completion_tokens) || 0
+    const totalTokens = getItemTokens(item)
     userStatsMap.set(username, {
       username,
       requests: (previous?.requests || 0) + (Number(item.count) || 0),
       quota: (previous?.quota || 0) + (Number(item.quota) || 0),
       promptTokens: (previous?.promptTokens || 0) + promptTokens,
       completionTokens: (previous?.completionTokens || 0) + completionTokens,
-      totalTokens:
-        (previous?.totalTokens || 0) +
-        (Number(item.total_tokens) || promptTokens + completionTokens),
+      totalTokens: (previous?.totalTokens || 0) + totalTokens,
     })
   })
 
-  const sorted = [...userStatsMap.values()].sort((a, b) => b.quota - a.quota)
+  const sorted = [...userStatsMap.values()].sort((a, b) => {
+    const primary = getUserMetric(b) - getUserMetric(a)
+    if (primary !== 0) return primary
+    if (b.totalTokens !== a.totalTokens) return b.totalTokens - a.totalTokens
+    if (b.requests !== a.requests) return b.requests - a.requests
+    return a.username.localeCompare(b.username)
+  })
+  const hasQuotaData = sorted.some((stats) => stats.quota > 0)
   const topUsers = sorted.slice(0, limit).map((stats) => stats.username)
   const topUserSet = new Set(topUsers)
-  const totalQuota = sorted
+  const totalMetric = sorted
     .slice(0, limit)
-    .reduce((sum, stats) => sum + stats.quota, 0)
+    .reduce((sum, stats) => sum + getUserMetric(stats), 0)
 
   const rankValues = sorted.slice(0, limit).map((stats) => ({
     User: stats.username,
     rawQuota: stats.quota,
+    metricValue: getUserMetric(stats),
     Usage: Number((stats.quota / quotaPerUnit).toFixed(4)),
   }))
 
@@ -796,7 +877,10 @@ export function processUserChartData(
     {}
   )
 
-  const timeUserMap = new Map<string, Map<string, number>>()
+  const timeUserMap = new Map<
+    string,
+    Map<string, { quota: number; tokens: number; requests: number }>
+  >()
   const timeTimestamps = new Map<string, number>()
 
   data.forEach((item) => {
@@ -810,7 +894,12 @@ export function processUserChartData(
       map = new Map()
       timeUserMap.set(timeKey, map)
     }
-    map.set(user, (map.get(user) || 0) + (Number(item.quota) || 0))
+    const prev = map.get(user) || { quota: 0, tokens: 0, requests: 0 }
+    map.set(user, {
+      quota: prev.quota + (Number(item.quota) || 0),
+      tokens: prev.tokens + getItemTokens(item),
+      requests: prev.requests + (Number(item.count) || 0),
+    })
   })
 
   const sortedTimePoints = [...timeTimestamps]
@@ -820,34 +909,45 @@ export function processUserChartData(
     Time: string
     User: string
     rawQuota: number
+    metricValue: number
     Usage: number
   }> = []
 
   sortedTimePoints.forEach((time) => {
     topUsers.forEach((user) => {
-      const q = timeUserMap.get(time)?.get(user) || 0
+      const entry = timeUserMap.get(time)?.get(user) || {
+        quota: 0,
+        tokens: 0,
+        requests: 0,
+      }
+      let value = entry.quota
+      if (metric === 'tokens') value = entry.tokens
+      else if (metric === 'requests') value = entry.requests
       trendValues.push({
         Time: time,
         User: user,
-        rawQuota: q,
-        Usage: Number((q / quotaPerUnit).toFixed(4)),
+        rawQuota: entry.quota,
+        metricValue: value,
+        Usage: Number((entry.quota / quotaPerUnit).toFixed(4)),
       })
     })
   })
 
   return {
     userStats: sorted.slice(0, limit),
+    allUserStats: sorted,
+    hasQuotaData,
     spec_user_rank: {
       type: 'bar',
       data: [{ id: 'userRankData', values: rankValues }],
-      xField: 'rawQuota',
+      xField: metricField,
       yField: 'User',
       seriesField: 'User',
       direction: 'horizontal',
       title: {
         visible: true,
         text: tt('User Consumption Ranking'),
-        subtext: `${tt('Total:')} ${formatVal(totalQuota)}`,
+        subtext: `${tt('Total:')} ${formatVal(totalMetric)}`,
       },
       legends: { visible: false },
       bar: {
@@ -869,7 +969,7 @@ export function processUserChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.User,
               value: (datum: Record<string, unknown>) =>
-                formatVal(Number(datum?.rawQuota) || 0),
+                formatVal(Number(datum?.[metricField]) || 0),
             },
           ],
           updateContent: (
@@ -880,9 +980,9 @@ export function processUserChartData(
             }>
           ) => {
             for (let i = 0; i < array.length; i++) {
-              const rawQuota = array[i].datum?.rawQuota
+              const rawValue = array[i].datum?.[metricField]
               const value =
-                rawQuota === undefined ? array[i].value : Number(rawQuota)
+                rawValue === undefined ? array[i].value : Number(rawValue)
               array[i].value = formatVal(Number(value) || 0)
             }
             return array
@@ -897,13 +997,13 @@ export function processUserChartData(
       type: 'area',
       data: [{ id: 'userTrendData', values: trendValues }],
       xField: 'Time',
-      yField: 'rawQuota',
+      yField: metricField,
       seriesField: 'User',
       stack: false,
       title: {
         visible: true,
         text: tt('User Consumption Trend'),
-        subtext: `${tt('Total:')} ${formatVal(totalQuota)}`,
+        subtext: `${tt('Total:')} ${formatVal(totalMetric)}`,
       },
       legends: { visible: true, selectMode: 'single' },
       axes: [
@@ -922,7 +1022,7 @@ export function processUserChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.User,
               value: (datum: Record<string, unknown>) =>
-                formatVal(Number(datum?.rawQuota) || 0),
+                formatVal(Number(datum?.[metricField]) || 0),
             },
           ],
         },
@@ -931,7 +1031,7 @@ export function processUserChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.User,
               value: (datum: Record<string, unknown>) =>
-                Number(datum?.rawQuota) || 0,
+                Number(datum?.[metricField]) || 0,
             },
           ],
           updateContent: (

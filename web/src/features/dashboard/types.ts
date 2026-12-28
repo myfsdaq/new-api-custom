@@ -207,6 +207,10 @@ export interface DashboardFilters {
 
 export type ConsumptionDistributionChartType = 'bar' | 'area'
 
+export type DashboardMetric = 'quota' | 'tokens'
+
+export type UserChartMetric = 'tokens' | 'requests' | 'quota'
+
 export type ModelAnalyticsChartTab = 'trend' | 'proportion' | 'top'
 
 export interface DashboardChartPreferences {
@@ -257,6 +261,8 @@ export interface ProcessedChartData {
   spec_model_line: VChartSpec
   spec_rank_bar: VChartSpec
   totalQuotaDisplay: string
+  totalTokensDisplay?: string
+  hasQuotaData?: boolean
   totalCountDisplay: string
 }
 
@@ -264,6 +270,57 @@ export interface ProcessedUserChartData {
   spec_user_rank: VChartSpec
   spec_user_trend: VChartSpec
   userStats: UserConsumptionStats[]
+  allUserStats: UserConsumptionStats[]
+  hasQuotaData: boolean
+}
+
+export interface UserDailyTokenLimitView {
+  enabled: boolean
+  limit: number
+  used_tokens: number
+  remaining_tokens: number
+  exempt: boolean
+  limited: boolean
+  reset_at: number
+}
+
+export interface SiteDailyTokenLimitView {
+  enabled: boolean
+  limit: number
+  used_tokens: number
+  remaining_tokens: number
+  limited: boolean
+  reset_at: number
+}
+
+export interface UserModelDailyTokenLimitView {
+  model: string
+  limit: number
+  used_tokens: number
+  remaining_tokens: number
+  exempt: boolean
+  limited: boolean
+  reset_at: number
+}
+
+export interface SiteModelTokenLimitView {
+  model: string
+  limit: number
+  used_tokens: number
+  remaining_tokens: number
+  started_at: number
+  reset_at: number
+  limited: boolean
+}
+
+export interface UserTokenLimitsOverview {
+  enabled: boolean
+  date: string
+  reset_at: number
+  user_daily: UserDailyTokenLimitView
+  site_daily: SiteDailyTokenLimitView
+  user_models: UserModelDailyTokenLimitView[]
+  site_models: SiteModelTokenLimitView[]
 }
 
 // ============================================================================

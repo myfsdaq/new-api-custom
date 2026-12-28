@@ -18,16 +18,30 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { VChart } from '@visactor/react-vchart'
-import { Users, Loader2 } from 'lucide-react'
-import { useEffect, useMemo, useState, useRef, useCallback } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Download,
+  Loader2,
+  Users,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  StaticDataTable,
-  type StaticDataTableColumn,
-} from '@/components/data-table'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
+import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useTheme } from '@/context/theme-provider'
 import { getUserQuotaDataByUsers } from '@/features/dashboard/api'
@@ -37,18 +51,24 @@ import {
 } from '@/features/dashboard/constants'
 import {
   getDefaultDays,
-  saveGranularity,
   processUserChartData,
+  saveGranularity,
 } from '@/features/dashboard/lib'
 import type {
   ProcessedUserChartData,
-  UserConsumptionStats,
+  UserChartMetric,
   UserChartsFilters,
+  UserConsumptionStats,
 } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
+import { downloadCsv, toCsvLine } from '@/lib/csv'
 import { formatNumber, formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import {
+  formatChartTime,
+  getRollingDateRange,
+  type TimeGranularity,
+} from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
 
 let themeManagerPromise: Promise<
@@ -58,7 +78,10 @@ let themeManagerPromise: Promise<
 const USER_CHARTS: {
   value: string
   labelKey: string
-  specKey: keyof ProcessedUserChartData
+  specKey: keyof Pick<
+    ProcessedUserChartData,
+    'spec_user_rank' | 'spec_user_trend'
+  >
 }[] = [
   {
     value: 'rank',
@@ -73,22 +96,60 @@ const USER_CHARTS: {
 ]
 
 const TOP_USER_LIMIT_OPTIONS = [5, 10, 20, 50]
+const TABLE_PAGE_SIZE = 20
+
+type SortField =
+  | 'username'
+  | 'requests'
+  | 'quota'
+  | 'promptTokens'
+  | 'completionTokens'
+  | 'totalTokens'
+type SortDir = 'asc' | 'desc'
+
+const USER_METRIC_OPTIONS: { value: UserChartMetric; labelKey: string }[] = [
+  { value: 'tokens', labelKey: 'Tokens' },
+  { value: 'requests', labelKey: 'Requests' },
+  { value: 'quota', labelKey: 'Quota' },
+]
 
 interface UserChartsProps {
   filters: UserChartsFilters
   onFiltersChange: (filters: UserChartsFilters) => void
 }
 
+function SortIcon(props: { active: boolean; dir: SortDir }) {
+  if (!props.active) {
+    return (
+      <ArrowUpDown
+        className='text-muted-foreground/60 size-3.5 shrink-0'
+        aria-hidden='true'
+      />
+    )
+  }
+  if (props.dir === 'asc') {
+    return <ArrowUp className='size-3.5 shrink-0' aria-hidden='true' />
+  }
+  return <ArrowDown className='size-3.5 shrink-0' aria-hidden='true' />
+}
+
 export function UserCharts(props: UserChartsProps) {
   const { t, i18n } = useTranslation()
   const { resolvedTheme } = useTheme()
   const [themeReady, setThemeReady] = useState(false)
+  const [selectedMetric, setSelectedMetric] = useState<
+    UserChartMetric | 'auto'
+  >('auto')
+  const [search, setSearch] = useState('')
+  const [sortState, setSortState] = useState<{
+    field: SortField
+    dir: SortDir
+  } | null>(null)
+  const [page, setPage] = useState(1)
   const themeManagerRef = useRef<
     (typeof import('@visactor/vchart'))['ThemeManager'] | null
   >(null)
 
-  // The selection is owned by the dashboard parent so it persists across
-  // sub-section switches; the rolling window is derived from the chosen range.
   const timeGranularity = props.filters.timeGranularity
   const selectedRange = props.filters.selectedRange
   const topUserLimit = props.filters.topUserLimit
@@ -104,6 +165,7 @@ export function UserCharts(props: UserChartsProps) {
 
   const handleRangeChange = useCallback(
     (days: number) => {
+      setPage(1)
       onFiltersChange({ ...props.filters, selectedRange: days })
     },
     [onFiltersChange, props.filters]
@@ -112,6 +174,7 @@ export function UserCharts(props: UserChartsProps) {
   const handleGranularityChange = useCallback(
     (g: TimeGranularity) => {
       saveGranularity(g)
+      setPage(1)
       onFiltersChange({
         ...props.filters,
         timeGranularity: g,
@@ -152,68 +215,206 @@ export function UserCharts(props: UserChartsProps) {
     staleTime: 60_000,
   })
 
+  const effectiveMetric = useMemo<UserChartMetric>(() => {
+    if (selectedMetric !== 'auto') return selectedMetric
+    const rows = userData ?? []
+    const hasQuota = rows.some((item) => (Number(item.quota) || 0) > 0)
+    const hasTokens = rows.some(
+      (item) =>
+        (Number(item.total_tokens) || 0) > 0 ||
+        (Number(item.prompt_tokens) || 0) > 0 ||
+        (Number(item.completion_tokens) || 0) > 0 ||
+        (Number(item.token_used) || 0) > 0
+    )
+    if (!hasQuota && hasTokens) return 'tokens'
+    return 'quota'
+  }, [selectedMetric, userData])
+
   const chartData = useMemo(
     () =>
       processUserChartData(
         isLoading ? [] : (userData ?? []),
         timeGranularity,
         t,
-        topUserLimit
+        topUserLimit,
+        effectiveMetric
       ),
-    [userData, isLoading, timeGranularity, t, topUserLimit]
+    [userData, isLoading, timeGranularity, t, topUserLimit, effectiveMetric]
   )
+
+  const activeSort = useMemo<{ field: SortField; dir: SortDir }>(() => {
+    if (sortState) return sortState
+    return {
+      field: chartData.hasQuotaData ? 'quota' : 'totalTokens',
+      dir: 'desc',
+    }
+  }, [chartData.hasQuotaData, sortState])
+
+  const filteredAndSortedUsers = useMemo<UserConsumptionStats[]>(() => {
+    const keyword = search.trim().toLowerCase()
+    const base = keyword
+      ? chartData.allUserStats.filter((u) =>
+          u.username.toLowerCase().includes(keyword)
+        )
+      : [...chartData.allUserStats]
+    const factor = activeSort.dir === 'asc' ? 1 : -1
+    base.sort((a, b) => {
+      if (activeSort.field === 'username') {
+        return a.username.localeCompare(b.username) * factor
+      }
+      const diff = (a[activeSort.field] - b[activeSort.field]) * factor
+      if (diff !== 0) return diff
+      if (b.totalTokens !== a.totalTokens) return b.totalTokens - a.totalTokens
+      return a.username.localeCompare(b.username)
+    })
+    return base
+  }, [activeSort, chartData.allUserStats, search])
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredAndSortedUsers.length / TABLE_PAGE_SIZE)
+  )
+  const currentPage = Math.min(page, totalPages)
+  const pagedUsers = useMemo(() => {
+    const start = (currentPage - 1) * TABLE_PAGE_SIZE
+    return filteredAndSortedUsers.slice(start, start + TABLE_PAGE_SIZE)
+  }, [currentPage, filteredAndSortedUsers])
+
+  const toggleSort = (field: SortField) => {
+    setPage(1)
+    setSortState((prev) => {
+      const current = prev ?? activeSort
+      if (current.field === field) {
+        return { field, dir: current.dir === 'desc' ? 'asc' : 'desc' }
+      }
+      return { field, dir: field === 'username' ? 'asc' : 'desc' }
+    })
+  }
+
+  const handleExportUsersCsv = () => {
+    const lines = [
+      toCsvLine([
+        t('Username'),
+        t('Requests'),
+        t('Quota'),
+        t('Prompt'),
+        t('Completion'),
+        t('Total Tokens'),
+      ]),
+      ...filteredAndSortedUsers.map((row) =>
+        toCsvLine([
+          row.username,
+          String(row.requests),
+          formatQuota(row.quota),
+          String(row.promptTokens),
+          String(row.completionTokens),
+          String(row.totalTokens),
+        ])
+      ),
+    ]
+    downloadCsv(`user-token-consumption-${selectedRange}d.csv`, lines)
+  }
+
+  const handleExportTrendCsv = () => {
+    const rows = userData ?? []
+    const buckets = new Map<
+      string,
+      {
+        ts: number
+        time: string
+        username: string
+        requests: number
+        prompt: number
+        completion: number
+        total: number
+        quota: number
+      }
+    >()
+    for (const item of rows) {
+      const ts = Number(item.created_at) || 0
+      const time = formatChartTime(ts, timeGranularity)
+      const username = item.username || 'unknown'
+      const key = `${time}\u0000${username}`
+      const prompt = Number(item.prompt_tokens) || 0
+      const completion = Number(item.completion_tokens) || 0
+      const total =
+        Number(item.total_tokens) ||
+        prompt + completion ||
+        Number(item.token_used) ||
+        0
+      const prev = buckets.get(key)
+      if (prev) {
+        prev.ts = Math.min(prev.ts, ts)
+        prev.requests += Number(item.count) || 0
+        prev.prompt += prompt
+        prev.completion += completion
+        prev.total += total
+        prev.quota += Number(item.quota) || 0
+      } else {
+        buckets.set(key, {
+          ts,
+          time,
+          username,
+          requests: Number(item.count) || 0,
+          prompt,
+          completion,
+          total,
+          quota: Number(item.quota) || 0,
+        })
+      }
+    }
+    const sortedRows = [...buckets.values()].sort((a, b) => {
+      if (a.ts !== b.ts) return a.ts - b.ts
+      if (b.total !== a.total) return b.total - a.total
+      return a.username.localeCompare(b.username)
+    })
+    const lines = [
+      toCsvLine([
+        t('Time'),
+        t('Username'),
+        t('Requests'),
+        t('Prompt'),
+        t('Completion'),
+        t('Total Tokens'),
+        t('Quota'),
+      ]),
+      ...sortedRows.map((row) =>
+        toCsvLine([
+          row.time,
+          row.username,
+          String(row.requests),
+          String(row.prompt),
+          String(row.completion),
+          String(row.total),
+          formatQuota(row.quota),
+        ])
+      ),
+    ]
+    downloadCsv(
+      `user-usage-trend-${selectedRange}d-${timeGranularity}.csv`,
+      lines
+    )
+  }
+
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const userStatColumns = useMemo<
-    StaticDataTableColumn<UserConsumptionStats>[]
-  >(
-    () => [
-      {
-        id: 'username',
-        header: t('Username'),
-        cell: (row) => row.username,
-      },
-      {
-        id: 'requests',
-        header: t('Requests'),
-        className: 'text-right',
-        cellClassName: 'text-right tabular-nums',
-        cell: (row) => formatNumber(row.requests, locale),
-      },
-      {
-        id: 'quota',
-        header: t('Quota'),
-        className: 'text-right',
-        cellClassName: 'text-right tabular-nums',
-        cell: (row) => formatQuota(row.quota),
-      },
-      {
-        id: 'prompt',
-        header: t('Prompt'),
-        className: 'text-right',
-        cellClassName: 'text-right tabular-nums',
-        cell: (row) => formatNumber(row.promptTokens, locale),
-      },
-      {
-        id: 'completion',
-        header: t('Completion'),
-        className: 'text-right',
-        cellClassName: 'text-right tabular-nums',
-        cell: (row) => formatNumber(row.completionTokens, locale),
-      },
-      {
-        id: 'total',
-        header: t('Total Tokens'),
-        className: 'text-right',
-        cellClassName: 'text-right font-medium tabular-nums',
-        cell: (row) => formatNumber(row.totalTokens, locale),
-      },
-    ],
-    [locale, t]
-  )
+  const columns: Array<{
+    field: SortField
+    label: string
+    align?: 'right'
+  }> = [
+    { field: 'username', label: t('Username') },
+    { field: 'requests', label: t('Requests'), align: 'right' },
+    { field: 'quota', label: t('Quota'), align: 'right' },
+    { field: 'promptTokens', label: t('Prompt'), align: 'right' },
+    { field: 'completionTokens', label: t('Completion'), align: 'right' },
+    { field: 'totalTokens', label: t('Total Tokens'), align: 'right' },
+  ]
+  const rankBarCount = Math.min(topUserLimit, chartData.userStats.length)
+  const rankChartHeight = Math.max(300, Math.min(1200, rankBarCount * 32 + 90))
 
   return (
     <div className='space-y-3'>
-      <div className='flex items-center gap-1.5 overflow-x-auto pb-1 sm:gap-2'>
+      <div className='flex flex-wrap items-center gap-1.5 pb-1 sm:gap-2'>
         <Tabs
           value={String(selectedRange)}
           onValueChange={(value) => handleRangeChange(Number(value))}
@@ -253,6 +454,27 @@ export function UserCharts(props: UserChartsProps) {
         </Tabs>
 
         <Tabs
+          value={effectiveMetric}
+          onValueChange={(value) => setSelectedMetric(value as UserChartMetric)}
+          className='shrink-0'
+        >
+          <TabsList>
+            <span className='text-muted-foreground px-2 text-xs font-medium whitespace-nowrap'>
+              {t('Metric')}
+            </span>
+            {USER_METRIC_OPTIONS.map((opt) => (
+              <TabsTrigger
+                key={opt.value}
+                value={opt.value}
+                className='px-2.5 text-xs'
+              >
+                {t(opt.labelKey)}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+
+        <Tabs
           value={String(topUserLimit)}
           onValueChange={(value) => handleTopUserLimitChange(Number(value))}
           className='shrink-0'
@@ -279,26 +501,169 @@ export function UserCharts(props: UserChartsProps) {
       </div>
 
       <div className='overflow-hidden rounded-lg border'>
-        <div className='flex w-full items-center gap-2 border-b px-3 py-2 sm:px-5 sm:py-3'>
-          <IconBadge tone='info' size='sm'>
-            <Users />
-          </IconBadge>
-          <div className='text-sm font-semibold'>
-            {t('User Token Consumption')}
+        <div className='flex w-full flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5 sm:py-3'>
+          <div className='flex flex-wrap items-center gap-2'>
+            <IconBadge tone='info' size='sm'>
+              <Users />
+            </IconBadge>
+            <div className='text-sm font-semibold'>
+              {t('User Token Consumption')}
+            </div>
+            <Badge variant='secondary' className='tabular-nums'>
+              {t('{{shown}} / {{total}} users', {
+                shown: filteredAndSortedUsers.length,
+                total: chartData.allUserStats.length,
+              })}
+            </Badge>
+          </div>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Input
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value)
+                setPage(1)
+              }}
+              placeholder={t('Filter by username')}
+              aria-label={t('Filter by username')}
+              className='h-8 w-44 text-xs'
+            />
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='h-8'
+              disabled={isLoading || filteredAndSortedUsers.length === 0}
+              onClick={handleExportUsersCsv}
+            >
+              <Download data-icon='inline-start' aria-hidden='true' />
+              {t('Export Users CSV')}
+            </Button>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='h-8'
+              disabled={isLoading || (userData?.length ?? 0) === 0}
+              onClick={handleExportTrendCsv}
+            >
+              <Download data-icon='inline-start' aria-hidden='true' />
+              {t('Export Trend CSV')}
+            </Button>
           </div>
         </div>
-        <StaticDataTable
-          data={chartData.userStats}
-          columns={userStatColumns}
-          getRowKey={(row) => row.username}
-          emptyContent={t('No data available')}
-          tableClassName='min-w-[760px]'
-        />
+
+        <div className='overflow-x-auto'>
+          <Table withContainer={false} className='min-w-[760px]'>
+            <TableHeader>
+              <TableRow>
+                {columns.map((col) => {
+                  const isActive = activeSort.field === col.field
+                  let ariaSort: 'ascending' | 'descending' | 'none' = 'none'
+                  if (isActive) {
+                    ariaSort =
+                      activeSort.dir === 'asc' ? 'ascending' : 'descending'
+                  }
+                  return (
+                    <TableHead
+                      key={col.field}
+                      aria-sort={ariaSort}
+                      className={
+                        col.align === 'right' ? 'text-right' : undefined
+                      }
+                    >
+                      <button
+                        type='button'
+                        onClick={() => toggleSort(col.field)}
+                        className={`hover:text-foreground inline-flex items-center gap-1 font-medium transition-colors ${
+                          col.align === 'right'
+                            ? 'ml-auto flex-row-reverse'
+                            : ''
+                        }`}
+                      >
+                        <span>{col.label}</span>
+                        <SortIcon active={isActive} dir={activeSort.dir} />
+                      </button>
+                    </TableHead>
+                  )
+                })}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {pagedUsers.length === 0 ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={columns.length}
+                    className='text-muted-foreground h-24 text-center'
+                  >
+                    {t('No data available')}
+                  </TableCell>
+                </TableRow>
+              ) : (
+                pagedUsers.map((row) => (
+                  <TableRow key={row.username}>
+                    <TableCell className='font-medium'>
+                      {row.username}
+                    </TableCell>
+                    <TableCell className='text-right tabular-nums'>
+                      {formatNumber(row.requests, locale)}
+                    </TableCell>
+                    <TableCell className='text-right tabular-nums'>
+                      {formatQuota(row.quota)}
+                    </TableCell>
+                    <TableCell className='text-right tabular-nums'>
+                      {formatNumber(row.promptTokens, locale)}
+                    </TableCell>
+                    <TableCell className='text-right tabular-nums'>
+                      {formatNumber(row.completionTokens, locale)}
+                    </TableCell>
+                    <TableCell className='text-right font-medium tabular-nums'>
+                      {formatNumber(row.totalTokens, locale)}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </div>
+
+        {totalPages > 1 && (
+          <div className='flex items-center justify-between border-t px-4 py-2 text-xs'>
+            <span className='text-muted-foreground tabular-nums'>
+              {t('Page {{page}} of {{total}}', {
+                page: currentPage,
+                total: totalPages,
+              })}
+            </span>
+            <div className='flex items-center gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='h-7'
+                disabled={currentPage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                {t('Previous')}
+              </Button>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='h-7'
+                disabled={currentPage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                {t('Next')}
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className='grid gap-3'>
         {USER_CHARTS.map((chart) => {
           const spec = chartData[chart.specKey]
+          const isRank = chart.value === 'rank'
 
           return (
             <div
@@ -312,21 +677,34 @@ export function UserCharts(props: UserChartsProps) {
                 <div className='text-sm font-semibold'>{t(chart.labelKey)}</div>
               </div>
 
-              <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
+              <div
+                className={
+                  isRank
+                    ? 'max-h-[560px] overflow-y-auto p-1.5 sm:p-2'
+                    : 'h-[300px] p-1.5 sm:h-96 sm:p-2'
+                }
+              >
                 {isLoading ? (
-                  <Skeleton className='h-full w-full' />
+                  <Skeleton className='h-[300px] w-full' />
                 ) : (
                   themeReady &&
                   spec && (
-                    <VChart
-                      key={`user-${chart.value}-${topUserLimit}-${resolvedTheme}`}
-                      spec={{
-                        ...spec,
-                        theme: resolvedTheme === 'dark' ? 'dark' : 'light',
-                        background: 'transparent',
-                      }}
-                      option={VCHART_OPTION}
-                    />
+                    <div
+                      style={
+                        isRank ? { height: `${rankChartHeight}px` } : undefined
+                      }
+                      className={isRank ? 'w-full' : 'h-full w-full'}
+                    >
+                      <VChart
+                        key={`user-${chart.value}-${effectiveMetric}-${topUserLimit}-${resolvedTheme}`}
+                        spec={{
+                          ...spec,
+                          theme: resolvedTheme === 'dark' ? 'dark' : 'light',
+                          background: 'transparent',
+                        }}
+                        option={VCHART_OPTION}
+                      />
+                    </div>
                   )
                 )}
               </div>

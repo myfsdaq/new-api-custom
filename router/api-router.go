@@ -148,6 +148,7 @@ func SetApiRouter(router *gin.Engine) {
 				// Custom OAuth bindings
 				selfRoute.GET("/oauth/bindings", controller.GetUserOAuthBindings)
 				selfRoute.DELETE("/oauth/bindings/:provider_id", controller.UnbindCustomOAuth)
+				selfRoute.GET("/token_limits", middleware.DisableCache(), controller.GetSelfTokenLimits)
 			}
 
 			adminRoute := userRoute.Group("/")
@@ -296,6 +297,7 @@ func SetApiRouter(router *gin.Engine) {
 		// Channel editors read the instances to bind them; changing them is
 		// plugin management, as installing a plugin is.
 		handlePermissionRoute(apiRouter.Group("", middleware.AdminAuth()), http.MethodGet, "/request_plugin/instances", authz.TaskPluginBind, controller.GetRequestPluginInstances)
+		apiRouter.GET("/option/moderation_stats", middleware.AdminAuth(), middleware.DisableCache(), controller.GetModerationStats)
 		requestPluginRoute := apiRouter.Group("/request_plugin")
 		requestPluginRoute.Use(middleware.RootAuth())
 		{

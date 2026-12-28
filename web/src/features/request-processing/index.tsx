@@ -60,6 +60,8 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 
+import { ModerationStatsCard } from './components/moderation-stats-card'
+
 /**
  * The request processing page: the instances in the order they run. Every
  * change saves the whole list at once.
@@ -338,6 +340,7 @@ export function RequestProcessing() {
                 "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds."
               )}
             </p>
+            <ModerationStatsCard />
             {content}
           </div>
         </SectionPageLayout.Content>

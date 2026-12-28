@@ -22,6 +22,7 @@ import type {
   FlowQuotaDataItem,
   QuotaDataItem,
   UptimeGroupResult,
+  UserTokenLimitsOverview,
 } from './types'
 
 // ============================================================================
@@ -89,5 +90,16 @@ export async function getUptimeStatus() {
   const res = await api.get<{ success: boolean; data: UptimeGroupResult[] }>(
     '/api/uptime/status'
   )
+  return res.data
+}
+
+export async function getSelfTokenLimits() {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: UserTokenLimitsOverview
+  }>('/api/user/token_limits', {
+    disableDuplicate: true,
+  })
   return res.data
 }

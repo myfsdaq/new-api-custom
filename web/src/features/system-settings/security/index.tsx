@@ -41,6 +41,7 @@ const defaultSecuritySettings: SecuritySettings = {
   SiteModelTokenLimits: [],
   UserModelDailyTokenLimits: [],
   UserModelDailyTokenLimitExemptions: '',
+  UserTokenLimitsDisplayEnabled: false,
   ClientRestrictionEnabled: false,
   ClientRestrictionMode: 'block',
   ClientRestrictionPresets: '',

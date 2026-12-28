@@ -33,7 +33,7 @@ func TestGetQuotaDataGroupByUserIncludesConsumeLogTokens(t *testing.T) {
 	assert.ElementsMatch(t, []QuotaData{
 		{Username: "alice", CreatedAt: 3600, Count: 5, Quota: 150, TokenUsed: 100, PromptTokens: 15, CompletionTokens: 27, TotalTokens: 42},
 		{Username: "alice", CreatedAt: 7200, Count: 1, Quota: 25, TokenUsed: 17, PromptTokens: 8, CompletionTokens: 9, TotalTokens: 17},
-		{Username: "bob", CreatedAt: 3600, Count: 4, Quota: 200, TokenUsed: 30},
-		{Username: "carol", CreatedAt: 3600, PromptTokens: 3, CompletionTokens: 4, TotalTokens: 7},
+		{Username: "bob", CreatedAt: 3600, Count: 4, Quota: 200, TokenUsed: 30, TotalTokens: 30},
+		{Username: "carol", CreatedAt: 3600, Count: 1, TokenUsed: 7, PromptTokens: 3, CompletionTokens: 4, TotalTokens: 7},
 	}, actual)
 }

@@ -3,7 +3,9 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -496,4 +498,77 @@ func GetUserModelDailyTokenLimitStatuses(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, statuses)
+}
+
+func GetSelfTokenLimits(c *gin.Context) {
+	overview, err := model.GetUserTokenLimitsOverview(c.Request.Context(), c.GetInt("id"), time.Now())
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load token limits"))
+		return
+	}
+	common.ApiSuccess(c, overview)
+}
+
+func GetModerationStats(c *gin.Context) {
+	statsURL := ""
+	for _, inst := range request_plugin_setting.GetInstances() {
+		if !inst.Enabled || inst.Plugin != "content-moderation" {
+			continue
+		}
+		var cfg struct {
+			URL string `json:"url"`
+		}
+		if err := common.Unmarshal(inst.Config, &cfg); err != nil {
+			continue
+		}
+		parsed, err := url.Parse(strings.TrimSpace(cfg.URL))
+		if err != nil || parsed.Scheme != "http" {
+			continue
+		}
+		host := strings.ToLower(parsed.Hostname())
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			continue
+		}
+		if !strings.HasSuffix(strings.TrimRight(parsed.Path, "/"), "/v1/moderations") {
+			continue
+		}
+		statsURL = parsed.Scheme + "://" + parsed.Host + "/stats"
+		break
+	}
+	if statsURL == "" {
+		common.ApiSuccess(c, gin.H{"available": false})
+		return
+	}
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, statsURL, nil)
+	if err != nil {
+		common.ApiSuccess(c, gin.H{"available": false})
+		return
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		common.ApiSuccess(c, gin.H{"available": false})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		common.ApiSuccess(c, gin.H{"available": false})
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		common.ApiSuccess(c, gin.H{"available": false})
+		return
+	}
+	var payload map[string]any
+	if err := common.Unmarshal(body, &payload); err != nil || payload == nil {
+		common.ApiSuccess(c, gin.H{"available": false})
+		return
+	}
+	common.ApiSuccess(c, gin.H{"available": true, "stats": payload})
 }

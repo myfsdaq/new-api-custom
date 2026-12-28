@@ -54,6 +54,7 @@ const defaults = {
   SiteModelTokenLimits: [],
   UserModelDailyTokenLimits: [],
   UserModelDailyTokenLimitExemptions: '',
+  UserTokenLimitsDisplayEnabled: false,
 }
 
 let testI18n: i18n
@@ -740,6 +741,25 @@ describe('Per-user concurrency settings', () => {
     expect(
       put.mock.calls.map(([, body]) => (body as { value: unknown }).value)
     ).toEqual([true, 100000, '7', true, 1000000])
+  })
+
+  it('toggles and saves user-facing token limits display switch', async () => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    await renderSettings()
+
+    await user.click(
+      screen.getByRole('switch', { name: 'Show token limits to users' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'UserTokenLimitsDisplayEnabled',
+      value: true,
+    })
   })
 })
 

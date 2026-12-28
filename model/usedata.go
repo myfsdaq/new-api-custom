@@ -187,11 +187,13 @@ func GetQuotaDataGroupByUser(startTime int64, endTime int64) (quotaData []*Quota
 	var tokenStats []struct {
 		Username         string
 		CreatedAt        int64
+		Count            int
+		Quota            int
 		PromptTokens     int64
 		CompletionTokens int64
 	}
 	err = LOG_DB.Table("logs").
-		Select("username, created_at - (created_at % 3600) as created_at, COALESCE(sum(prompt_tokens), 0) as prompt_tokens, COALESCE(sum(completion_tokens), 0) as completion_tokens").
+		Select("username, created_at - (created_at % 3600) as created_at, count(*) as count, COALESCE(sum(quota), 0) as quota, COALESCE(sum(prompt_tokens), 0) as prompt_tokens, COALESCE(sum(completion_tokens), 0) as completion_tokens").
 		Where("type = ? and created_at >= ? and created_at <= ?", LogTypeConsume, startTime, endTime).
 		Group("username, created_at - (created_at % 3600)").
 		Find(&tokenStats).Error
@@ -211,13 +213,31 @@ func GetQuotaDataGroupByUser(startTime int64, endTime int64) (quotaData []*Quota
 		key := userHour{username: stat.Username, createdAt: stat.CreatedAt}
 		row, ok := rowsByUserHour[key]
 		if !ok {
-			row = &QuotaData{Username: stat.Username, CreatedAt: stat.CreatedAt}
+			row = &QuotaData{
+				Username:  stat.Username,
+				CreatedAt: stat.CreatedAt,
+				Count:     stat.Count,
+				Quota:     stat.Quota,
+				TokenUsed: int(stat.PromptTokens + stat.CompletionTokens),
+			}
 			quotaDatas = append(quotaDatas, row)
 			rowsByUserHour[key] = row
+		} else {
+			if stat.Count > row.Count {
+				row.Count = stat.Count
+			}
+			if stat.Quota > row.Quota {
+				row.Quota = stat.Quota
+			}
 		}
 		row.PromptTokens = stat.PromptTokens
 		row.CompletionTokens = stat.CompletionTokens
 		row.TotalTokens = stat.PromptTokens + stat.CompletionTokens
+	}
+	for _, row := range quotaDatas {
+		if row.TotalTokens == 0 && row.TokenUsed > 0 {
+			row.TotalTokens = int64(row.TokenUsed)
+		}
 	}
 	return quotaDatas, nil
 }

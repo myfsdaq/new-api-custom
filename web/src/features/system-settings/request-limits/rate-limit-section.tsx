@@ -103,6 +103,7 @@ const createRateLimitSchema = (t: (key: string) => string) =>
     SiteModelTokenLimits: createModelTokenLimitsSchema(t),
     UserModelDailyTokenLimits: createModelTokenLimitsSchema(t),
     UserModelDailyTokenLimitExemptions: z.string().optional(),
+    UserTokenLimitsDisplayEnabled: z.boolean(),
   })
 
 export type RateLimitFormValues = z.infer<
@@ -444,6 +445,29 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
           <ModelTokenLimits />
 
           <UserModelDailyTokenLimits />
+
+          <FormField
+            control={form.control}
+            name='UserTokenLimitsDisplayEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>{t('Show token limits to users')}</FormLabel>
+                  <FormDescription>
+                    {t(
+                      'Allow users to view their daily token limits, model limits, current usage, and remaining quota on the overview page'
+                    )}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
+          />
 
           <div className='grid gap-4 md:grid-cols-3'>
             <FormField

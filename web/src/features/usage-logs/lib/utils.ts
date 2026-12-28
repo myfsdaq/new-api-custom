@@ -199,6 +199,9 @@ export function buildApiParams(config: {
     ...(searchParams.upstreamRequestId
       ? { upstream_request_id: String(searchParams.upstreamRequestId) }
       : {}),
+    ...(isAdmin && searchParams.upstreamError
+      ? { upstream_error: String(searchParams.upstreamError) }
+      : {}),
     ...buildTimeRangeParams(searchParams, false),
   }
 

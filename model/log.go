@@ -586,6 +586,7 @@ type LogFilter struct {
 	Group             string
 	RequestId         string
 	UpstreamRequestId string
+	UpstreamError     string
 }
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
@@ -619,6 +620,24 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	}
 	if f.Group != "" {
 		tx = tx.Where("logs."+logGroupCol+" = ?", f.Group)
+	}
+	if q := strings.TrimSpace(f.UpstreamError); q != "" {
+		if runes := []rune(q); len(runes) > 128 {
+			q = string(runes[:128])
+		}
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			escaped := strings.ReplaceAll(q, `\`, `\\`)
+			escaped = strings.ReplaceAll(escaped, `%`, `\%`)
+			escaped = strings.ReplaceAll(escaped, `_`, `\_`)
+			pattern := "%" + strings.ToLower(escaped) + "%"
+			tx = tx.Where("(lower(logs.other) LIKE ? OR lower(logs.content) LIKE ?)", pattern, pattern)
+		} else {
+			escaped := strings.ReplaceAll(q, `!`, `!!`)
+			escaped = strings.ReplaceAll(escaped, `%`, `!%`)
+			escaped = strings.ReplaceAll(escaped, `_`, `!_`)
+			pattern := "%" + strings.ToLower(escaped) + "%"
+			tx = tx.Where("(LOWER(logs.other) LIKE ? ESCAPE '!' OR LOWER(logs.content) LIKE ? ESCAPE '!')", pattern, pattern)
+		}
 	}
 	return tx, nil
 }

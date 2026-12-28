@@ -62,6 +62,7 @@ func InitOptionMap() {
 	common.OptionMap[userModelDailyTokenLimitsOption] = "[]"
 	userModelDailyTokenRules.Store(nil)
 	common.OptionMap["UserModelDailyTokenLimitExemptions"] = common.UserModelDailyTokenLimitExemptions
+	common.OptionMap["UserTokenLimitsDisplayEnabled"] = strconv.FormatBool(common.UserTokenLimitsDisplayEnabled)
 	common.OptionMap["ClientRestrictionEnabled"] = strconv.FormatBool(common.ClientRestrictionEnabled)
 	common.OptionMap["ClientRestrictionMode"] = common.ClientRestrictionMode
 	common.OptionMap["ClientRestrictionPresets"] = common.ClientRestrictionPresets
@@ -518,6 +519,8 @@ func updateOptionMap(key string, value string) (err error) {
 			common.UserConcurrencyLimitEnabled = boolValue
 		case "UserDailyTokenLimitEnabled":
 			common.UserDailyTokenLimitEnabled = boolValue
+		case "UserTokenLimitsDisplayEnabled":
+			common.UserTokenLimitsDisplayEnabled = boolValue
 		case "SiteDailyTokenLimitEnabled":
 			common.SiteDailyTokenLimitEnabled = boolValue
 		case "ClientRestrictionEnabled":

@@ -327,7 +327,7 @@ function blockingCategories(results, listed) {
 
 // moderate sends input to the moderation API and returns the categories that
 // block it.
-function moderate(config, input) {
+function moderate(config, input, imageLabel) {
   const headers = { "Content-Type": "application/json" };
   if (config.apiKey) headers.Authorization = "Bearer " + config.apiKey;
   const response = utils.fetch({ url: config.url, method: "POST", headers, body: requestBody(config, input) });
@@ -339,14 +339,23 @@ function moderate(config, input) {
 
   const blocking = blockingCategories(results, config.categories || []).slice(0, 64);
   if (blocking.length > 0 && config.recordBlockedContent !== false) {
-    const text = (Array.isArray(input) ? input : [input])
-      .map((item) => {
-        if (typeof item === "string") return item;
-        if (item && item.type === "image_url") return "[image]";
-        return "";
-      })
-      .filter((item) => item !== "")
-      .join("\n\n---\n\n");
+    let text;
+    if (imageLabel) {
+      text = imageLabel;
+      const hashes = response.body && Array.isArray(response.body.image_hashes) ? response.body.image_hashes : null;
+      if (hashes && hashes.length > 0 && typeof hashes[0] === "string" && hashes[0] !== "") {
+        text = text.slice(0, -1) + " sha256=" + hashes[0] + "]";
+      }
+    } else {
+      text = (Array.isArray(input) ? input : [input])
+        .map((item) => {
+          if (typeof item === "string") return item;
+          if (item && item.type === "image_url") return "[image]";
+          return "";
+        })
+        .filter((item) => item !== "")
+        .join("\n\n---\n\n");
+    }
     config.evidence = { input: text, originalRunes: text.length };
   }
   return blocking;
@@ -449,12 +458,30 @@ export function ingress(ctx, req) {
       texts = ["System instructions:\n" + sysText, ...texts];
     }
   }
+  const seenImages = new Set();
   const images = [];
+  const imageMeta = [];
   let documents = 0;
   for (const attachment of attachments) {
     if (!selected.some((message) => belongsTo(message, attachment))) continue;
     if (attachment.kind === "image") {
-      if (images.length < MAX_IMAGES) images.push(attachment.ref !== undefined ? attachment.ref : attachment.url);
+      const target = attachment.ref !== undefined ? attachment.ref : attachment.url;
+      if (seenImages.has(target)) continue;
+      seenImages.add(target);
+      if (images.length < MAX_IMAGES) {
+        images.push(target);
+        if (attachment.ref !== undefined) {
+          const info = utils.media(attachment.ref);
+          let label = "[image";
+          if (info && info.mime) label += " mime=" + info.mime;
+          if (info && typeof info.size === "number") label += " size=" + info.size;
+          if (info && info.width > 0 && info.height > 0) label += " " + info.width + "x" + info.height;
+          imageMeta.push(label + "]");
+        } else {
+          const cleanUrl = String(attachment.url).split(/[?#]/, 1)[0];
+          imageMeta.push("[image url=" + cleanUrl + "]");
+        }
+      }
     } else if (documents < MAX_DOCUMENTS) {
       documents++;
       const read = utils.mediaText(attachment.ref, { maxChars: DOCUMENT_CHARS });
@@ -472,7 +499,7 @@ export function ingress(ctx, req) {
   }
   // Images take the requests the text left.
   for (let i = 0; blocking.length === 0 && i < images.length && requests < MAX_FETCHES; i++, requests++) {
-    blocking = moderate(config, [{ type: "image_url", image_url: { url: images[i] } }]);
+    blocking = moderate(config, [{ type: "image_url", image_url: { url: images[i] } }], imageMeta[i]);
   }
   if (blocking.length === 0) return { action: "continue" };
   return {

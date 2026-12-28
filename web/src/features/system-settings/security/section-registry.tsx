@@ -50,6 +50,7 @@ const SECURITY_SECTIONS = [
           UserModelDailyTokenLimits: settings.UserModelDailyTokenLimits,
           UserModelDailyTokenLimitExemptions:
             settings.UserModelDailyTokenLimitExemptions,
+          UserTokenLimitsDisplayEnabled: settings.UserTokenLimitsDisplayEnabled,
         }}
       />
     ),

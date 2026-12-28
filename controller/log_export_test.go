@@ -146,6 +146,68 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "primary", all[2]["channel_name"])
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])
+
+			// Upstream raw error filter: admin-only, case-insensitive, literal LIKE escaping across dialects.
+			extraLogs := []model.Log{
+				{
+					UserId: 1, Username: "alice", CreatedAt: now - 30, Type: model.LogTypeError,
+					ModelName: "gpt-a", RequestId: "a-err-1", Content: "upstream request failed",
+					Other: `{"admin_info":{"raw_error":"upstream 429 ModelArts.81101 rate_limit 100%","raw_error_code":"ModelArts.81101"}}`,
+				},
+				{
+					UserId: 2, Username: "bob", CreatedAt: now - 20, Type: model.LogTypeError,
+					ModelName: "gpt-b", RequestId: "b-err-2", Content: "rateXlimit 1000 failure",
+				},
+			}
+			for i := range extraLogs {
+				require.NoError(t, model.LOG_DB.Create(&extraLogs[i]).Error)
+			}
+			for _, filterTC := range []struct {
+				name      string
+				param     string
+				wantTotal int
+				wantReqID string
+			}{
+				{name: "numeric code in other", param: "81101", wantTotal: 1, wantReqID: "a-err-1"},
+				{name: "case insensitive raw_error_code", param: "modelarts.81101", wantTotal: 1, wantReqID: "a-err-1"},
+				{name: "literal underscore escape", param: "rate_limit", wantTotal: 1, wantReqID: "a-err-1"},
+				{name: "literal percent escape", param: "100%25", wantTotal: 1, wantReqID: "a-err-1"},
+				{name: "content fallback match", param: "ratexlimit", wantTotal: 1, wantReqID: "b-err-2"},
+			} {
+				res := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&upstream_error="+filterTC.param)[0]
+				require.Equal(t, true, res["success"], filterTC.name)
+				data := res["data"].(map[string]any)
+				assert.EqualValues(t, filterTC.wantTotal, data["total"], filterTC.name)
+				items := data["items"].([]any)
+				require.Len(t, items, filterTC.wantTotal, filterTC.name)
+				assert.Equal(t, filterTC.wantReqID, items[0].(map[string]any)["request_id"], filterTC.name)
+			}
+
+			// Non-admin callers cannot filter by upstream_error (prevents probing logs.other).
+			userFiltered := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, query+"&upstream_error=81101")[0]
+			require.Equal(t, true, userFiltered["success"])
+			assert.EqualValues(t, 3, userFiltered["data"].(map[string]any)["total"])
+
+			if tc.kind != "clickhouse" {
+				require.NoError(t, mainDB.AutoMigrate(&model.QuotaData{}))
+				hourBucket := (now - 3600) - ((now - 3600) % 3600)
+				require.NoError(t, mainDB.Create(&model.QuotaData{
+					Username: "bob", ModelName: "gpt-b", CreatedAt: hourBucket, Count: 2, Quota: 0, TokenUsed: 30,
+				}).Error)
+				grouped, err := model.GetQuotaDataGroupByUser(now-2*24*3600, now+3600)
+				require.NoError(t, err)
+				var sawAlice, sawBob bool
+				for _, row := range grouped {
+					if row.Username == "alice" && row.Count >= 1 {
+						sawAlice = true
+					}
+					if row.Username == "bob" && row.TotalTokens >= 30 {
+						sawBob = true
+					}
+				}
+				assert.True(t, sawAlice, "alice consume log should populate Count when absent from quota_data")
+				assert.True(t, sawBob, "bob quota_data row should fall back TotalTokens to TokenUsed")
+			}
 		})
 	}
 }

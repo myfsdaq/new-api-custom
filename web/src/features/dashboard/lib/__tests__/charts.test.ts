@@ -205,3 +205,100 @@ test('aggregates repeated user rows into prompt, completion, and total token sta
     },
   ])
 })
+
+test('supports token metric for zero-quota model charts', () => {
+  const result = processChartData(
+    [
+      {
+        created_at: 3600,
+        model_name: 'kimi-k3.2',
+        count: 3,
+        quota: 0,
+        token_used: 1200,
+      },
+      {
+        created_at: 7200,
+        model_name: 'deepseek-v4',
+        count: 2,
+        quota: 0,
+        token_used: 800,
+      },
+    ],
+    'hour',
+    undefined,
+    8,
+    'tokens'
+  )
+
+  expect(result.hasQuotaData).toBe(false)
+  expect(result.totalTokensDisplay).toBe('2,000')
+  const barValues: Array<{ Model: string; Usage: number; rawTokens: number }> =
+    result.spec_line.data[0].values
+  const nonZero = barValues.filter((v) => v.Usage > 0)
+  expect(nonZero).toEqual([
+    expect.objectContaining({
+      Model: 'kimi-k3.2',
+      Usage: 1200,
+      rawTokens: 1200,
+    }),
+    expect.objectContaining({
+      Model: 'deepseek-v4',
+      Usage: 800,
+      rawTokens: 800,
+    }),
+  ])
+})
+
+test('ranks zero-quota users by tokens or requests and exposes full allUserStats', () => {
+  const rows: QuotaDataItem[] = [
+    {
+      username: 'charlie',
+      created_at: 3600,
+      count: 2,
+      quota: 0,
+      token_used: 500,
+    },
+    {
+      username: 'alice',
+      created_at: 3600,
+      count: 10,
+      quota: 0,
+      prompt_tokens: 100,
+      completion_tokens: 200,
+      total_tokens: 300,
+    },
+    {
+      username: 'bob',
+      created_at: 3600,
+      count: 1,
+      quota: 0,
+      prompt_tokens: 400,
+      completion_tokens: 600,
+      total_tokens: 1000,
+    },
+  ]
+
+  const byTokens = processUserChartData(rows, 'hour', undefined, 2, 'tokens')
+  expect(byTokens.hasQuotaData).toBe(false)
+  expect(byTokens.userStats.map((u) => u.username)).toEqual(['bob', 'charlie'])
+  expect(byTokens.allUserStats.map((u) => u.username)).toEqual([
+    'bob',
+    'charlie',
+    'alice',
+  ])
+  expect(
+    byTokens.allUserStats.find((u) => u.username === 'charlie')?.totalTokens
+  ).toBe(500)
+
+  const byRequests = processUserChartData(
+    rows,
+    'hour',
+    undefined,
+    2,
+    'requests'
+  )
+  expect(byRequests.userStats.map((u) => u.username)).toEqual([
+    'alice',
+    'charlie',
+  ])
+})

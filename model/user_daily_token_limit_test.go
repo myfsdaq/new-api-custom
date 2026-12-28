@@ -537,3 +537,118 @@ func TestUserModelDailyTokenLimit(t *testing.T) {
 	assert.Equal(t, "Kimi-K3.2", CheckUserModelDailyTokenLimit(makeCtx(42), "kimi-k3.2", time.Now()))
 	assert.Empty(t, CheckUserModelDailyTokenLimit(makeCtx(43), "kimi-k3.2", time.Now()))
 }
+
+func TestUserTokenLimitsOverview(t *testing.T) {
+	settings := saveDailyTokenSettings()
+	previousDB, previousLogDB, previousLogEnabled := DB, LOG_DB, common.LogConsumeEnabled
+	oldSiteLimits, oldUserRules, oldOptions := siteModelTokenLimits.Load(), userModelDailyTokenRules.Load(), common.OptionMap
+	oldUserModelExempt := common.UserModelDailyTokenLimitExemptions
+	oldDisplay := common.UserTokenLimitsDisplayEnabled
+	resetStates := func() {
+		dailyTokenState.Lock()
+		dailyTokenState.date = ""
+		dailyTokenState.loaded = false
+		dailyTokenState.users = make(map[int]int64)
+		dailyTokenState.site = 0
+		dailyTokenState.Unlock()
+		userModelDailyState.Lock()
+		userModelDailyState.date = ""
+		userModelDailyState.loaded = false
+		userModelDailyState.rulesDirty = false
+		userModelDailyState.usage = make(map[int]map[string]int64)
+		userModelDailyState.Unlock()
+	}
+	t.Cleanup(func() {
+		restoreDailyTokenSettings(t, settings)
+		DB, LOG_DB, common.LogConsumeEnabled = previousDB, previousLogDB, previousLogEnabled
+		common.OptionMap = oldOptions
+		siteModelTokenLimits.Store(oldSiteLimits)
+		userModelDailyTokenRules.Store(oldUserRules)
+		common.UserModelDailyTokenLimitExemptions = oldUserModelExempt
+		require.NoError(t, common.SetUserModelDailyTokenLimitExemptions(oldUserModelExempt))
+		common.UserTokenLimitsDisplayEnabled = oldDisplay
+		resetStates()
+	})
+
+	common.OptionMap = make(map[string]string)
+	common.RedisEnabled = false
+	common.LogConsumeEnabled = true
+	resetStates()
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&siteModelTokenWindow{}, &Log{}, &User{}))
+	DB, LOG_DB = db, db
+
+	now := time.Now()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	dayEnd := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location()).UnixMilli()
+
+	require.NoError(t, db.Create(&[]Log{
+		{UserId: 42, ModelName: "kimi-k3.2", Type: LogTypeConsume, CreatedAt: dayStart + 10, PromptTokens: 70, CompletionTokens: 10},
+		{UserId: 43, ModelName: "kimi-k3.2", Type: LogTypeConsume, CreatedAt: dayStart + 20, PromptTokens: 90, CompletionTokens: 30},
+	}).Error)
+
+	common.UserDailyTokenLimitEnabled = true
+	common.UserDailyTokenLimit = 100
+	common.SiteDailyTokenLimitEnabled = true
+	common.SiteDailyTokenLimit = 250
+	require.NoError(t, common.SetUserDailyTokenLimitExemptions("1"))
+	require.NoError(t, updateOptionMap(userModelDailyTokenLimitsOption, `[{"model":"kimi-k3.2","limit":100}]`))
+	require.NoError(t, updateOptionMap("UserModelDailyTokenLimitExemptions", "1"))
+	require.NoError(t, updateOptionMap(siteModelTokenLimitsOption, `[{"model":"kimi-k3.2","limit":500}]`))
+	_, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "kimi-k3.2", 320, now)
+	require.NoError(t, err)
+
+	// Disabled by default: hides all limit details.
+	common.UserTokenLimitsDisplayEnabled = false
+	disabledView, err := GetUserTokenLimitsOverview(t.Context(), 42, now)
+	require.NoError(t, err)
+	assert.False(t, disabledView.Enabled)
+	assert.Empty(t, disabledView.UserModels)
+	assert.Empty(t, disabledView.SiteModels)
+
+	// Enabled: returns caller's own usage, remaining tokens, and site pools without leaking other users.
+	require.NoError(t, updateOptionMap("UserTokenLimitsDisplayEnabled", "true"))
+	aliceView, err := GetUserTokenLimitsOverview(t.Context(), 42, now)
+	require.NoError(t, err)
+	assert.True(t, aliceView.Enabled)
+	assert.Equal(t, dayEnd, aliceView.ResetAt)
+	assert.Equal(t, UserDailyTokenLimitView{
+		Enabled: true, Limit: 100, UsedTokens: 80, RemainingTokens: 20, Exempt: false, Limited: false, ResetAt: dayEnd,
+	}, aliceView.UserDaily)
+	assert.Equal(t, SiteDailyTokenLimitView{
+		Enabled: true, Limit: 250, UsedTokens: 200, RemainingTokens: 50, Limited: false, ResetAt: dayEnd,
+	}, aliceView.SiteDaily)
+	require.Len(t, aliceView.UserModels, 1)
+	assert.Equal(t, UserModelDailyTokenLimitView{
+		Model: "kimi-k3.2", Limit: 100, UsedTokens: 80, RemainingTokens: 20, Exempt: false, Limited: false, ResetAt: dayEnd,
+	}, aliceView.UserModels[0])
+	require.Len(t, aliceView.SiteModels, 1)
+	assert.EqualValues(t, 320, aliceView.SiteModels[0].UsedTokens)
+	assert.EqualValues(t, 180, aliceView.SiteModels[0].RemainingTokens)
+	assert.False(t, aliceView.SiteModels[0].Limited)
+
+	// User 43 sees their own limited state (remaining clamped to 0).
+	bobView, err := GetUserTokenLimitsOverview(t.Context(), 43, now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 120, bobView.UserDaily.UsedTokens)
+	assert.EqualValues(t, 0, bobView.UserDaily.RemainingTokens)
+	assert.True(t, bobView.UserDaily.Limited)
+	require.Len(t, bobView.UserModels, 1)
+	assert.EqualValues(t, 120, bobView.UserModels[0].UsedTokens)
+	assert.EqualValues(t, 0, bobView.UserModels[0].RemainingTokens)
+	assert.True(t, bobView.UserModels[0].Limited)
+
+	// Exempt user is flagged exempt and never limited.
+	adminView, err := GetUserTokenLimitsOverview(t.Context(), 1, now)
+	require.NoError(t, err)
+	assert.True(t, adminView.UserDaily.Exempt)
+	assert.False(t, adminView.UserDaily.Limited)
+	require.Len(t, adminView.UserModels, 1)
+	assert.True(t, adminView.UserModels[0].Exempt)
+	assert.False(t, adminView.UserModels[0].Limited)
+}
