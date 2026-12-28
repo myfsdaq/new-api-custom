@@ -339,7 +339,14 @@ function moderate(config, input) {
 
   const blocking = blockingCategories(results, config.categories || []).slice(0, 64);
   if (blocking.length > 0 && config.recordBlockedContent !== false) {
-    const text = (Array.isArray(input) ? input : [input]).filter((item) => typeof item === "string").join("\n\n---\n\n");
+    const text = (Array.isArray(input) ? input : [input])
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && item.type === "image_url") return "[image]";
+        return "";
+      })
+      .filter((item) => item !== "")
+      .join("\n\n---\n\n");
     config.evidence = { input: text, originalRunes: text.length };
   }
   return blocking;

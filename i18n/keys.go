@@ -23,6 +23,7 @@ const (
 	MsgRateLimitTotalReached           = "rate_limit.total_reached"
 	MsgUserConcurrencyLimitReached     = "rate_limit.user_concurrency_reached"
 	MsgUserDailyTokenLimitReached      = "rate_limit.user_daily_tokens_reached"
+	MsgUserModelDailyTokenLimitReached = "rate_limit.user_model_daily_tokens_reached"
 	MsgSiteDailyTokenLimitReached      = "rate_limit.site_daily_tokens_reached"
 	MsgSiteModelTokenLimitReached      = "rate_limit.site_model_tokens_reached"
 	MsgSiteModelTokenLimitUnavailable  = "rate_limit.site_model_tokens_unavailable"

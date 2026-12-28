@@ -488,3 +488,12 @@ func GetDailyTokenUsage(c *gin.Context) {
 	}
 	common.ApiSuccess(c, summary)
 }
+
+func GetUserModelDailyTokenLimitStatuses(c *gin.Context) {
+	statuses, err := model.GetUserModelDailyTokenLimitStatuses(c.Request.Context(), time.Now())
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load per-user daily model token limits"))
+		return
+	}
+	common.ApiSuccess(c, statuses)
+}

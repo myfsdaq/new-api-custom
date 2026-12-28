@@ -407,6 +407,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	recordDailyTokenUsage(userId, params.PromptTokens, params.CompletionTokens)
 	recordSiteModelTokenUsage(c, params.PromptTokens, params.CompletionTokens)
+	recordUserModelDailyTokenUsage(c, userId, params.ModelName, params.PromptTokens, params.CompletionTokens)
 	obsCreatedAt := common.GetTimestamp()
 	obsUsername := ""
 	obsRole := 0

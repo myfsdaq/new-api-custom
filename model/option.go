@@ -59,6 +59,9 @@ func InitOptionMap() {
 	common.OptionMap["SiteDailyTokenLimit"] = strconv.FormatInt(common.SiteDailyTokenLimit, 10)
 	common.OptionMap[siteModelTokenLimitsOption] = "[]"
 	siteModelTokenLimits.Store(nil)
+	common.OptionMap[userModelDailyTokenLimitsOption] = "[]"
+	userModelDailyTokenRules.Store(nil)
+	common.OptionMap["UserModelDailyTokenLimitExemptions"] = common.UserModelDailyTokenLimitExemptions
 	common.OptionMap["ClientRestrictionEnabled"] = strconv.FormatBool(common.ClientRestrictionEnabled)
 	common.OptionMap["ClientRestrictionMode"] = common.ClientRestrictionMode
 	common.OptionMap["ClientRestrictionPresets"] = common.ClientRestrictionPresets
@@ -314,7 +317,7 @@ func validateOptionValue(key string, value string) error {
 	if key == "UserConcurrencyLimitExemptions" {
 		return common.ValidateUserConcurrencyLimitExemptions(value)
 	}
-	if key == siteModelTokenLimitsOption {
+	if key == siteModelTokenLimitsOption || key == userModelDailyTokenLimitsOption {
 		_, err := parseSiteModelTokenLimits(value)
 		return err
 	}
@@ -324,7 +327,7 @@ func validateOptionValue(key string, value string) error {
 			return common.NewMessage("Daily token limit must be between 1 and 1000000000000")
 		}
 	}
-	if key == "UserDailyTokenLimitExemptions" {
+	if key == "UserDailyTokenLimitExemptions" || key == "UserModelDailyTokenLimitExemptions" {
 		return common.ValidateUserConcurrencyLimitExemptions(value)
 	}
 	if key == "ClientRestrictionMode" {
@@ -343,7 +346,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == siteModelTokenLimitsOption {
+	if key == siteModelTokenLimitsOption || key == userModelDailyTokenLimitsOption {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if IsRequestPolicyOption(key) {
@@ -458,6 +461,16 @@ func updateOptionMap(key string, value string) (err error) {
 			return err
 		}
 		siteModelTokenLimits.Store(&limits)
+	}
+	if key == userModelDailyTokenLimitsOption {
+		ruleSet, err := buildUserModelDailyRuleSet(value)
+		if err != nil {
+			return err
+		}
+		userModelDailyTokenRules.Store(ruleSet)
+		userModelDailyState.Lock()
+		userModelDailyState.rulesDirty = true
+		userModelDailyState.Unlock()
 	}
 	common.OptionMap[key] = value
 
@@ -602,6 +615,11 @@ func updateOptionMap(key string, value string) (err error) {
 			return err
 		}
 		common.UserDailyTokenLimitExemptions = value
+	case "UserModelDailyTokenLimitExemptions":
+		if err := common.SetUserModelDailyTokenLimitExemptions(value); err != nil {
+			return err
+		}
+		common.UserModelDailyTokenLimitExemptions = value
 	case "SiteDailyTokenLimit":
 		intValue, _ := strconv.ParseInt(value, 10, 64)
 		common.SiteDailyTokenLimit = intValue

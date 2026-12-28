@@ -238,6 +238,25 @@ func UpdateSiteModelTokenLimitUsedTokens(ctx context.Context, modelName string, 
 	return status, nil
 }
 
+func matchModelTokenLimitKey(limits map[string]int64, modelName string) (string, int64) {
+	if len(limits) == 0 {
+		return "", 0
+	}
+	name := strings.ToLower(strings.TrimSpace(modelName))
+	if limit := limits[name]; limit > 0 {
+		return name, limit
+	}
+	base := kitreasoning.ParseModelModifiers(name).Base
+	if limit := limits[base]; limit > 0 {
+		return base, limit
+	}
+	base = reasoning.BaseModelName(name)
+	if limit := limits[base]; limit > 0 {
+		return base, limit
+	}
+	return "", 0
+}
+
 // CheckSiteModelTokenLimit returns the reset time only for a rejected request.
 // Pin the admission window, not the upstream alias or the completion time, to
 // the request: a late stream must never debit the following 24-hour window.
@@ -246,16 +265,7 @@ func CheckSiteModelTokenLimit(c *gin.Context, modelName string, now time.Time) (
 	if limits == nil || len(*limits) == 0 {
 		return time.Time{}, nil
 	}
-	name := strings.ToLower(strings.TrimSpace(modelName))
-	if (*limits)[name] == 0 {
-		base := kitreasoning.ParseModelModifiers(name).Base
-		if (*limits)[base] > 0 {
-			name = base
-		} else {
-			name = reasoning.BaseModelName(name)
-		}
-	}
-	limit := (*limits)[name]
+	name, limit := matchModelTokenLimitKey(*limits, modelName)
 	if limit == 0 {
 		return time.Time{}, nil
 	}

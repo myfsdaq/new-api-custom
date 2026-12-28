@@ -52,11 +52,17 @@ const defaults = {
   SiteDailyTokenLimitEnabled: false,
   SiteDailyTokenLimit: 10000000,
   SiteModelTokenLimits: [],
+  UserModelDailyTokenLimits: [],
+  UserModelDailyTokenLimitExemptions: '',
 }
 
 let testI18n: i18n
 
-function Fixture(props: { limits?: string }) {
+function Fixture(props: {
+  limits?: string
+  userModelLimits?: string
+  userModelExemptions?: string
+}) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [client] = useState(
     () =>
@@ -67,18 +73,29 @@ function Fixture(props: { limits?: string }) {
         },
       })
   )
+  const optionEntries: Array<{ key: string; value: string }> = []
+  if (props.limits) {
+    optionEntries.push({ key: 'SiteModelTokenLimits', value: props.limits })
+  }
+  if (props.userModelLimits) {
+    optionEntries.push({
+      key: 'UserModelDailyTokenLimits',
+      value: props.userModelLimits,
+    })
+  }
+  if (props.userModelExemptions) {
+    optionEntries.push({
+      key: 'UserModelDailyTokenLimitExemptions',
+      value: props.userModelExemptions,
+    })
+  }
   return (
     <I18nextProvider i18n={testI18n}>
       <QueryClientProvider client={client}>
         <div ref={setContainer} />
         <SettingsPageProvider actionsContainer={container}>
           <RateLimitSection
-            defaultValues={getOptionValue(
-              props.limits
-                ? [{ key: 'SiteModelTokenLimits', value: props.limits }]
-                : [],
-              defaults
-            )}
+            defaultValues={getOptionValue(optionEntries, defaults)}
           />
         </SettingsPageProvider>
       </QueryClientProvider>
@@ -86,9 +103,19 @@ function Fixture(props: { limits?: string }) {
   )
 }
 
-async function renderSettings(limits?: string) {
+async function renderSettings(
+  limits?: string,
+  userModelLimits?: string,
+  userModelExemptions?: string
+) {
   const route = createRootRoute({
-    component: () => <Fixture limits={limits} />,
+    component: () => (
+      <Fixture
+        limits={limits}
+        userModelLimits={userModelLimits}
+        userModelExemptions={userModelExemptions}
+      />
+    ),
   })
   const router = createRouter({
     routeTree: route,
@@ -709,9 +736,122 @@ describe('Per-user concurrency settings', () => {
     })
     await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
 
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(5))
+    expect(put).toHaveBeenCalledTimes(5)
     expect(
       put.mock.calls.map(([, body]) => (body as { value: unknown }).value)
     ).toEqual([true, 100000, '7', true, 1000000])
+  })
+})
+
+describe('Per-user daily model token limits', () => {
+  it('saves rules and exempt UIDs and renders per-user usage statuses', async () => {
+    const resetAt = Date.now() + 6 * 60 * 60 * 1000
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/option/user_model_daily_token_limits/status') {
+        return {
+          data: {
+            success: true,
+            data: [
+              {
+                model: 'kimi-k3.2-flash',
+                limit: 500,
+                date: '2026-12-28',
+                reset_at: resetAt,
+                active_users: 2,
+                limited_users: 1,
+                users: [
+                  {
+                    user_id: 42,
+                    username: 'alice',
+                    display_name: 'Alice',
+                    used_tokens: 550,
+                    exempt: false,
+                    limited: true,
+                  },
+                  {
+                    user_id: 1,
+                    username: 'root',
+                    display_name: 'Admin',
+                    used_tokens: 900,
+                    exempt: true,
+                    limited: false,
+                  },
+                ],
+              },
+            ],
+          },
+        }
+      }
+      if (url === '/api/option/daily_token_usage') {
+        return {
+          data: {
+            success: true,
+            data: {
+              date: '2026-12-28',
+              reset_at: resetAt,
+              user_enabled: false,
+              user_limit: 1000000,
+              site_enabled: false,
+              site_limit: 10000000,
+              site_used: 0,
+              site_limited: false,
+              active_users: 0,
+              limited_users: 0,
+              users: [],
+            },
+          },
+        }
+      }
+      return { data: { success: true, data: [] } }
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+
+    await renderSettings(
+      undefined,
+      '[{"model":"kimi-k3.2-flash","limit":500}]',
+      '1'
+    )
+
+    expect(await screen.findByText('2 users')).toBeVisible()
+    expect(screen.getAllByText('1 limited').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('550 / 500')).toBeVisible()
+    expect(screen.getByText('Exempt')).toBeVisible()
+    expect(screen.getByText('Limit reached')).toBeVisible()
+
+    // Adding a second model rule and updating exemptions saves both options and refreshes status.
+    await user.click(
+      screen.getByRole('button', { name: 'Add user model limit' })
+    )
+    const names = screen.getAllByLabelText('Model name')
+    await user.type(names[1], 'deepseek-v4.1-flash-1214')
+    const limits = screen.getAllByLabelText('Daily token limit per user')
+    await user.type(limits[2], '1000')
+    const exemptions = screen.getByLabelText(
+      'Per-user model daily limit exempt user IDs'
+    )
+    await user.clear(exemptions)
+    await user.type(exemptions, '1, 7')
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'UserModelDailyTokenLimits',
+      value:
+        '[{"model":"kimi-k3.2-flash","limit":500},{"model":"deepseek-v4.1-flash-1214","limit":1000}]',
+    })
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'UserModelDailyTokenLimitExemptions',
+      value: '1, 7',
+    })
+    await waitFor(() =>
+      expect(
+        get.mock.calls.filter(
+          ([url]) => url === '/api/option/user_model_daily_token_limits/status'
+        ).length
+      ).toBeGreaterThanOrEqual(2)
+    )
   })
 })

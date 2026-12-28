@@ -56,8 +56,10 @@ import {
   createModelTokenLimitsSchema,
   MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
 } from './lib/model-token-limits'
+import { USER_MODEL_DAILY_TOKEN_LIMIT_STATUS_QUERY_KEY } from './lib/user-model-daily-token-limits'
 import { ModelTokenLimits } from './model-token-limits'
 import { RateLimitVisualEditor } from './rate-limit-visual-editor'
+import { UserModelDailyTokenLimits } from './user-model-daily-token-limits'
 
 const isValidJSON = (value: string | undefined) => {
   if (!value || value.trim() === '') return true
@@ -99,6 +101,8 @@ const createRateLimitSchema = (t: (key: string) => string) =>
     SiteDailyTokenLimitEnabled: z.boolean(),
     SiteDailyTokenLimit: z.number().min(1).max(1000000000000),
     SiteModelTokenLimits: createModelTokenLimitsSchema(t),
+    UserModelDailyTokenLimits: createModelTokenLimitsSchema(t),
+    UserModelDailyTokenLimitExemptions: z.string().optional(),
   })
 
 export type RateLimitFormValues = z.infer<
@@ -156,7 +160,10 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
         await updateOption.mutateAsync({ key, value: next ?? '' })
       } catch (error) {
         // useUpdateOption reports the failure. Keep the draft for a retry.
-        if (key === 'SiteModelTokenLimits') {
+        if (
+          key === 'SiteModelTokenLimits' ||
+          key === 'UserModelDailyTokenLimits'
+        ) {
           form.setError(key, {
             type: 'server',
             message: getServerErrorMessage(
@@ -175,6 +182,14 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
       if (key === 'SiteModelTokenLimits') {
         await queryClient.invalidateQueries({
           queryKey: MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
+        })
+      }
+      if (
+        key === 'UserModelDailyTokenLimits' ||
+        key === 'UserModelDailyTokenLimitExemptions'
+      ) {
+        await queryClient.invalidateQueries({
+          queryKey: USER_MODEL_DAILY_TOKEN_LIMIT_STATUS_QUERY_KEY,
         })
       }
       if (DAILY_TOKEN_OPTION_KEYS.has(key)) {
@@ -427,6 +442,8 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
           />
 
           <ModelTokenLimits />
+
+          <UserModelDailyTokenLimits />
 
           <div className='grid gap-4 md:grid-cols-3'>
             <FormField

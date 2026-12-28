@@ -113,6 +113,10 @@ func TestSiteModelTokenLimitValidation(t *testing.T) {
 	}
 	assert.NoError(t, validateOptionValue(siteModelTokenLimitsOption, `[]`))
 	assert.NoError(t, validateOptionValue(siteModelTokenLimitsOption, `[{"model":"@cf/a","limit":1000000000000}]`))
+	assert.Error(t, validateOptionValue(userModelDailyTokenLimitsOption, `[{"model":"a","limit":0}]`))
+	assert.NoError(t, validateOptionValue(userModelDailyTokenLimitsOption, `[{"model":"a","limit":100}]`))
+	assert.Error(t, validateOptionValue("UserModelDailyTokenLimitExemptions", `0`))
+	assert.NoError(t, validateOptionValue("UserModelDailyTokenLimitExemptions", `1, 42`))
 }
 
 func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
@@ -265,6 +269,18 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			require.EqualValues(t, 20, summary.SiteUsed)
 			require.Equal(t, []DailyTokenUserUsage{{UserID: 42, Username: "alice", DisplayName: "Alice", UsedTokens: 20}}, summary.Users)
+			// Verify per-user daily model token status SQL across SQLite/MySQL/PostgreSQL.
+			require.NoError(t, updateOptionMap(userModelDailyTokenLimitsOption, `[{"model":"kimi-test","limit":50}]`))
+			require.NoError(t, tx.Create(&Log{UserId: 42, ModelName: "kimi-test@effort:high", Type: LogTypeConsume, CreatedAt: time.Now().Unix(), PromptTokens: 30, CompletionTokens: 25}).Error)
+			userModelStatuses, err := GetUserModelDailyTokenLimitStatuses(t.Context(), time.Now())
+			require.NoError(t, err)
+			require.Len(t, userModelStatuses, 1)
+			assert.Equal(t, "kimi-test", userModelStatuses[0].Model)
+			assert.EqualValues(t, 50, userModelStatuses[0].Limit)
+			assert.Equal(t, 1, userModelStatuses[0].ActiveUsers)
+			assert.Equal(t, 1, userModelStatuses[0].LimitedUsers)
+			require.Equal(t, []UserModelDailyTokenUserUsage{{UserID: 42, Username: "alice", DisplayName: "Alice", UsedTokens: 55, Limited: true}}, userModelStatuses[0].Users)
+			require.NoError(t, updateOptionMap(userModelDailyTokenLimitsOption, `[]`))
 			common.LogConsumeEnabled = false
 			// Fail closed if a configured counter cannot be read. An unlisted
 			// model still works without consulting the database.
@@ -404,4 +420,120 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 	recordDailyTokenUsage(42, 1, 1)
 	assert.EqualValues(t, 2, dailyTokenState.users[42])
 	assert.EqualValues(t, 2, dailyTokenState.site)
+}
+
+func TestUserModelDailyTokenLimit(t *testing.T) {
+	settings := saveDailyTokenSettings()
+	previousDB, previousLogDB, previousLogEnabled := DB, LOG_DB, common.LogConsumeEnabled
+	oldRules, oldOptions := userModelDailyTokenRules.Load(), common.OptionMap
+	oldExempt := common.UserModelDailyTokenLimitExemptions
+	resetState := func() {
+		userModelDailyState.Lock()
+		userModelDailyState.date = ""
+		userModelDailyState.loaded = false
+		userModelDailyState.rulesDirty = false
+		userModelDailyState.usage = make(map[int]map[string]int64)
+		userModelDailyState.Unlock()
+	}
+	t.Cleanup(func() {
+		restoreDailyTokenSettings(t, settings)
+		DB, LOG_DB, common.LogConsumeEnabled = previousDB, previousLogDB, previousLogEnabled
+		common.OptionMap = oldOptions
+		userModelDailyTokenRules.Store(oldRules)
+		common.UserModelDailyTokenLimitExemptions = oldExempt
+		require.NoError(t, common.SetUserModelDailyTokenLimitExemptions(oldExempt))
+		resetState()
+	})
+
+	common.OptionMap = make(map[string]string)
+	common.RedisEnabled = false
+	common.LogConsumeEnabled = true
+	require.NoError(t, common.SetUserModelDailyTokenLimitExemptions(""))
+	resetState()
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&Log{}, &User{}))
+	DB, LOG_DB = db, db
+
+	require.NoError(t, db.Create(&[]User{
+		{Id: 1, Username: "root", DisplayName: "Admin", Password: "password123", AffCode: "root1"},
+		{Id: 42, Username: "alice", DisplayName: "Alice", Password: "password123", AffCode: "alice42"},
+		{Id: 43, Username: "bob", Password: "password123", AffCode: "bob43"},
+	}).Error)
+
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.Local)
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	require.NoError(t, db.Create(&[]Log{
+		{UserId: 42, ModelName: "kimi-k3.2@effort:high", Type: LogTypeConsume, CreatedAt: dayStart + 10, PromptTokens: 60, CompletionTokens: 10},
+		{UserId: 42, ModelName: "kimi-k3.2", Type: LogTypeConsume, CreatedAt: dayStart - 1, PromptTokens: 500},
+		{UserId: 43, ModelName: "kimi-k3.2", Type: LogTypeConsume, CreatedAt: dayStart + 20, PromptTokens: 40},
+		{UserId: 1, ModelName: "kimi-k3.2", Type: LogTypeConsume, CreatedAt: dayStart + 30, PromptTokens: 120},
+		{UserId: 42, ModelName: "other", Type: LogTypeConsume, CreatedAt: dayStart + 40, PromptTokens: 999},
+	}).Error)
+
+	require.NoError(t, updateOptionMap(userModelDailyTokenLimitsOption, `[{"model":"Kimi-K3.2","limit":100}]`))
+	require.NoError(t, updateOptionMap("UserModelDailyTokenLimitExemptions", "1"))
+
+	makeCtx := func(uid int) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set("id", uid)
+		return c
+	}
+
+	// Adding a rule mid-day backfills earlier consume logs.
+	assert.Empty(t, CheckUserModelDailyTokenLimit(makeCtx(1), "kimi-k3.2", now), "exempt user bypasses limit")
+	assert.Empty(t, CheckUserModelDailyTokenLimit(makeCtx(42), "KIMI-K3.2", now))
+	c42 := makeCtx(42)
+	assert.Empty(t, CheckUserModelDailyTokenLimit(c42, "kimi-k3.2@effort:low", now))
+	assert.Empty(t, CheckUserModelDailyTokenLimit(nil, "kimi-k3.2", now))
+
+	// Live recording pushes only user 42 on kimi-k3.2 over the cap; other models and users continue.
+	recordUserModelDailyTokenUsage(c42, 42, "upstream-alias", 20, 10)
+	assert.Equal(t, "Kimi-K3.2", CheckUserModelDailyTokenLimit(makeCtx(42), "kimi-k3.2", now))
+	assert.Equal(t, "Kimi-K3.2", CheckUserModelDailyTokenLimit(makeCtx(42), "kimi-k3.2@effort:high", now))
+	assert.Empty(t, CheckUserModelDailyTokenLimit(makeCtx(42), "other", now))
+	assert.Empty(t, CheckUserModelDailyTokenLimit(makeCtx(43), "kimi-k3.2", now))
+
+	// Status merges logs and live counters, flags exempt and limited users accurately.
+	statuses, err := GetUserModelDailyTokenLimitStatuses(t.Context(), now)
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+	assert.Equal(t, "Kimi-K3.2", statuses[0].Model)
+	assert.Equal(t, 3, statuses[0].ActiveUsers)
+	assert.Equal(t, 1, statuses[0].LimitedUsers)
+	assert.Equal(t, []UserModelDailyTokenUserUsage{
+		{UserID: 1, Username: "root", DisplayName: "Admin", UsedTokens: 120, Exempt: true, Limited: false},
+		{UserID: 42, Username: "alice", DisplayName: "Alice", UsedTokens: 100, Exempt: false, Limited: true},
+		{UserID: 43, Username: "bob", UsedTokens: 40, Exempt: false, Limited: false},
+	}, statuses[0].Users)
+
+	// Disabling consume logs keeps live in-memory counters intact.
+	common.LogConsumeEnabled = false
+	statuses, err = GetUserModelDailyTokenLimitStatuses(t.Context(), now)
+	require.NoError(t, err)
+	assert.Equal(t, 3, statuses[0].ActiveUsers)
+
+	// Next local day resets counters.
+	tomorrow := now.Add(24 * time.Hour)
+	assert.Empty(t, CheckUserModelDailyTokenLimit(makeCtx(42), "kimi-k3.2", tomorrow))
+
+	// Redis mode tracks and enforces per-user per-model keys independently.
+	server := miniredis.RunT(t)
+	defer server.Close()
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer client.Close()
+	common.RDB = client
+	common.RedisEnabled = true
+	cRedis := makeCtx(42)
+	assert.Empty(t, CheckUserModelDailyTokenLimit(cRedis, "kimi-k3.2", now))
+	recordUserModelDailyTokenUsage(cRedis, 42, "kimi-k3.2", 80, 20)
+	redisVal, err := server.Get(dailyUserModelTokenKey(time.Now().Format("2006-01-02"), 42, "kimi-k3.2"))
+	require.NoError(t, err)
+	assert.Equal(t, "100", redisVal)
+	assert.Equal(t, "Kimi-K3.2", CheckUserModelDailyTokenLimit(makeCtx(42), "kimi-k3.2", time.Now()))
+	assert.Empty(t, CheckUserModelDailyTokenLimit(makeCtx(43), "kimi-k3.2", time.Now()))
 }

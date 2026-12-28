@@ -83,6 +83,8 @@ var UserDailyTokenLimitEnabled = false
 var UserDailyTokenLimit int64 = 1000000
 var UserDailyTokenLimitExemptions = ""
 var UserDailyTokenExemptUIDs sync.Map
+var UserModelDailyTokenLimitExemptions = ""
+var UserModelDailyTokenExemptUIDs sync.Map
 var SiteDailyTokenLimitEnabled = false
 var SiteDailyTokenLimit int64 = 10000000
 var ClientRestrictionEnabled = false

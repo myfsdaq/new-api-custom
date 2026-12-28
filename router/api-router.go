@@ -227,6 +227,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.DELETE("/channel_affinity_cache", controller.ClearChannelAffinityCache)
 			optionRoute.GET("/model_token_limits/status", middleware.DisableCache(), controller.GetSiteModelTokenLimitStatuses)
 			optionRoute.PUT("/model_token_limits/used_tokens", middleware.DisableCache(), controller.UpdateSiteModelTokenLimitUsedTokens)
+			optionRoute.GET("/user_model_daily_token_limits/status", middleware.DisableCache(), controller.GetUserModelDailyTokenLimitStatuses)
 			optionRoute.GET("/daily_token_usage", middleware.DisableCache(), controller.GetDailyTokenUsage)
 			optionRoute.POST("/rest_model_ratio", controller.ResetModelRatio)
 			optionRoute.GET("/waffo-pancake/catalog", controller.ListWaffoPancakeCatalog)

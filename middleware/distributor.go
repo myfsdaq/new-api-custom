@@ -142,6 +142,10 @@ func Distribute() func(c *gin.Context) {
 				abortWithOpenAiMessage(c, limitErr.StatusCode, limitErr.Error(), limitErr.GetErrorCode())
 				return
 			}
+			if limitErr := CheckUserModelDailyTokenLimit(c, modelRequest.Model); limitErr != nil {
+				abortWithOpenAiMessage(c, limitErr.StatusCode, limitErr.Error(), limitErr.GetErrorCode())
+				return
+			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		SetupContextForSelectedChannel(c, channel, modelRequest.Model)

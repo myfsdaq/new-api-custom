@@ -80,3 +80,20 @@ func IsUserDailyTokenExempt(userId int) bool {
 	_, ok := UserDailyTokenExemptUIDs.Load(userId)
 	return ok
 }
+
+func SetUserModelDailyTokenLimitExemptions(value string) error {
+	ids, err := parseUserConcurrencyExemptions(value)
+	if err != nil {
+		return err
+	}
+	UserModelDailyTokenExemptUIDs.Clear()
+	for _, id := range ids {
+		UserModelDailyTokenExemptUIDs.Store(id, true)
+	}
+	return nil
+}
+
+func IsUserModelDailyTokenExempt(userId int) bool {
+	_, ok := UserModelDailyTokenExemptUIDs.Load(userId)
+	return ok
+}
