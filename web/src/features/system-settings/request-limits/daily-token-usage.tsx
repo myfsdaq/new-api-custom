@@ -108,6 +108,16 @@ export function UserDailyTokenUsage(props: UsageQueryProps) {
   const [filter, setFilter] = useState('')
   const data = props.query.data
   const users = data?.users
+  const userResetAt = data ? (data.user_reset_at ?? data.reset_at) : 0
+  let userResetText = ''
+  if (userResetAt > 0) {
+    const formattedReset = formatTimestampToDate(userResetAt, 'milliseconds')
+    const baseText = t('Window resets at {{time}}', { time: formattedReset })
+    userResetText =
+      userResetAt > Date.now()
+        ? `${baseText} (${formatTimestampRelative(userResetAt, 'milliseconds', locale)})`
+        : baseText
+  }
 
   const filteredUsers = useMemo(() => {
     const keyword = filter.trim().toLowerCase()
@@ -145,6 +155,12 @@ export function UserDailyTokenUsage(props: UsageQueryProps) {
           onRefresh={() => void props.query.refetch()}
         />
       </div>
+
+      {userResetText && (
+        <p className='text-muted-foreground text-xs tabular-nums'>
+          {userResetText}
+        </p>
+      )}
 
       {props.query.isError && (
         <UsageErrorAlert

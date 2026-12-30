@@ -39,6 +39,9 @@ func restoreDailyTokenSettings(t *testing.T, s dailyTokenTestSettings) {
 	common.UserDailyTokenLimit = s.userLimit
 	common.SiteDailyTokenLimitEnabled = s.siteEnabled
 	common.SiteDailyTokenLimit = s.siteLimit
+	common.UserDailyTokenResetTime = "00:00"
+	common.SiteDailyTokenResetTime = "00:00"
+	common.UserModelDailyTokenResetTime = "00:00"
 	common.RedisEnabled = s.redis
 	common.RDB = s.rdb
 	require.NoError(t, common.SetUserDailyTokenLimitExemptions(""))
@@ -56,6 +59,8 @@ func TestDailyTokenUsageUserSiteAndReset(t *testing.T) {
 	dailyTokenState.site = 0
 	dailyTokenState.date = ""
 	dailyTokenState.loaded = false
+	dailyTokenState.siteDate = ""
+	dailyTokenState.siteLoaded = false
 
 	recordDailyTokenUsage(42, 60, 50)
 	allowed, _ := CheckDailyTokenLimit(42)
@@ -71,6 +76,7 @@ func TestDailyTokenUsageUserSiteAndReset(t *testing.T) {
 
 	common.SiteDailyTokenLimitEnabled = true
 	dailyTokenState.date = "2000-01-01"
+	dailyTokenState.siteDate = "2000-01-01"
 	dailyTokenState.users[42] = 100
 	dailyTokenState.site = 1000
 	recordDailyTokenUsage(42, 1, 1)
@@ -247,6 +253,39 @@ func TestSiteModelTokenLimitDatabaseMatrix(t *testing.T) {
 			assert.ErrorIs(t, err, ErrInvalidSiteModelTokenUsedValue)
 			_, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "a", maxModelTokenLimit+1, end)
 			assert.ErrorIs(t, err, ErrInvalidSiteModelTokenUsedValue)
+			// Adjusting reset_at on an active window preserves used_tokens and moves started_at.
+			customReset := end.Add(-4 * time.Hour)
+			adjusted, err = UpdateSiteModelTokenLimitResetAt(t.Context(), " A ", customReset.UnixMilli(), end.Add(-12*time.Hour))
+			require.NoError(t, err)
+			require.Equal(t, &SiteModelTokenLimitStatus{
+				Model:      "A",
+				Limit:      100,
+				UsedTokens: 25,
+				StartedAt:  customReset.Add(-24 * time.Hour).UnixMilli(),
+				ResetAt:    customReset.UnixMilli(),
+				Limited:    false,
+			}, adjusted)
+			// Adjusting reset_at on an expired window activates a fresh window with used_tokens=0.
+			nextReset := end.Add(18 * time.Hour)
+			adjusted, err = UpdateSiteModelTokenLimitResetAt(t.Context(), "a", nextReset.UnixMilli(), end)
+			require.NoError(t, err)
+			require.Equal(t, &SiteModelTokenLimitStatus{
+				Model:      "A",
+				Limit:      100,
+				UsedTokens: 0,
+				StartedAt:  nextReset.Add(-24 * time.Hour).UnixMilli(),
+				ResetAt:    nextReset.UnixMilli(),
+				Limited:    false,
+			}, adjusted)
+			_, err = UpdateSiteModelTokenLimitResetAt(t.Context(), "missing", nextReset.UnixMilli(), end)
+			assert.ErrorIs(t, err, ErrSiteModelTokenLimitNotFound)
+			_, err = UpdateSiteModelTokenLimitResetAt(t.Context(), "a", end.UnixMilli(), end)
+			assert.ErrorIs(t, err, ErrInvalidSiteModelTokenResetTime)
+			_, err = UpdateSiteModelTokenLimitResetAt(t.Context(), "a", end.Add(24*time.Hour+time.Second).UnixMilli(), end)
+			assert.ErrorIs(t, err, ErrInvalidSiteModelTokenResetTime)
+			// Restore window state for the subsequent lifecycle assertions.
+			_, err = UpdateSiteModelTokenLimitResetAt(t.Context(), "a", end.Add(24*time.Hour).UnixMilli(), end)
+			require.NoError(t, err)
 			// Active window reset to 0 keeps started_at; late stream still settles against original window.
 			adjusted, err = UpdateSiteModelTokenLimitUsedTokens(t.Context(), "a", 0, end)
 			require.NoError(t, err)
@@ -310,6 +349,8 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 		dailyTokenState.site = 0
 		dailyTokenState.date = ""
 		dailyTokenState.loaded = false
+		dailyTokenState.siteDate = ""
+		dailyTokenState.siteLoaded = false
 		dailyTokenState.Unlock()
 	})
 
@@ -355,6 +396,8 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 		dailyTokenState.site = 0
 		dailyTokenState.date = ""
 		dailyTokenState.loaded = false
+		dailyTokenState.siteDate = ""
+		dailyTokenState.siteLoaded = false
 		dailyTokenState.Unlock()
 	}
 
@@ -416,6 +459,7 @@ func TestDailyTokenUsageBackfillsFromLogs(t *testing.T) {
 	// Crossing midnight after startup clears counters without re-reading DB.
 	dailyTokenState.Lock()
 	dailyTokenState.date = "2000-01-01"
+	dailyTokenState.siteDate = "2000-01-01"
 	dailyTokenState.Unlock()
 	recordDailyTokenUsage(42, 1, 1)
 	assert.EqualValues(t, 2, dailyTokenState.users[42])
@@ -465,7 +509,8 @@ func TestUserModelDailyTokenLimit(t *testing.T) {
 		{Id: 43, Username: "bob", Password: "password123", AffCode: "bob43"},
 	}).Error)
 
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.Local)
+	current := time.Now()
+	now := time.Date(current.Year(), current.Month(), current.Day(), 12, 0, 0, 0, current.Location())
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
 	require.NoError(t, db.Create(&[]Log{
 		{UserId: 42, ModelName: "kimi-k3.2@effort:high", Type: LogTypeConsume, CreatedAt: dayStart + 10, PromptTokens: 60, CompletionTokens: 10},
@@ -548,6 +593,8 @@ func TestUserTokenLimitsOverview(t *testing.T) {
 		dailyTokenState.Lock()
 		dailyTokenState.date = ""
 		dailyTokenState.loaded = false
+		dailyTokenState.siteDate = ""
+		dailyTokenState.siteLoaded = false
 		dailyTokenState.users = make(map[int]int64)
 		dailyTokenState.site = 0
 		dailyTokenState.Unlock()
@@ -651,4 +698,100 @@ func TestUserTokenLimitsOverview(t *testing.T) {
 	require.Len(t, adminView.UserModels, 1)
 	assert.True(t, adminView.UserModels[0].Exempt)
 	assert.False(t, adminView.UserModels[0].Limited)
+}
+
+func TestDailyResetTimeValidationAndCycleBounds(t *testing.T) {
+	settings := saveDailyTokenSettings()
+	oldDB, oldLogDB, oldLogEnabled := DB, LOG_DB, common.LogConsumeEnabled
+	oldOptions, oldRules := common.OptionMap, userModelDailyTokenRules.Load()
+	t.Cleanup(func() {
+		restoreDailyTokenSettings(t, settings)
+		DB, LOG_DB, common.LogConsumeEnabled = oldDB, oldLogDB, oldLogEnabled
+		common.OptionMap = oldOptions
+		userModelDailyTokenRules.Store(oldRules)
+		dailyTokenState.Lock()
+		dailyTokenState.date = ""
+		dailyTokenState.loaded = false
+		dailyTokenState.siteDate = ""
+		dailyTokenState.siteLoaded = false
+		dailyTokenState.users = make(map[int]int64)
+		dailyTokenState.site = 0
+		dailyTokenState.Unlock()
+		userModelDailyState.Lock()
+		userModelDailyState.date = ""
+		userModelDailyState.loaded = false
+		userModelDailyState.rulesDirty = false
+		userModelDailyState.usage = make(map[int]map[string]int64)
+		userModelDailyState.Unlock()
+	})
+
+	for _, valid := range []string{"", "00:00", "08:00", "23:59"} {
+		assert.NoError(t, validateOptionValue("UserDailyTokenResetTime", valid), valid)
+		assert.NoError(t, validateOptionValue("SiteDailyTokenResetTime", valid), valid)
+		assert.NoError(t, validateOptionValue("UserModelDailyTokenResetTime", valid), valid)
+	}
+	for _, invalid := range []string{"8:00", "24:00", "12:60", "ab:cd", "08:00:00"} {
+		assert.Error(t, validateOptionValue("UserDailyTokenResetTime", invalid), invalid)
+	}
+
+	loc := time.FixedZone("CST", 8*3600)
+	before := time.Date(2026, 12, 30, 7, 59, 0, 0, loc)
+	key, start, end := common.DailyCycleBounds(before, "08:00")
+	assert.Equal(t, "2026-12-29@08:00", key)
+	assert.Equal(t, time.Date(2026, 12, 29, 8, 0, 0, 0, loc), start)
+	assert.Equal(t, time.Date(2026, 12, 30, 8, 0, 0, 0, loc), end)
+
+	at := time.Date(2026, 12, 30, 8, 0, 0, 0, loc)
+	key, start, end = common.DailyCycleBounds(at, "08:00")
+	assert.Equal(t, "2026-12-30@08:00", key)
+	assert.Equal(t, at, start)
+	assert.Equal(t, time.Date(2026, 12, 31, 8, 0, 0, 0, loc), end)
+
+	midKey, _, _ := common.DailyCycleBounds(at, "00:00")
+	assert.Equal(t, "2026-12-30", midKey)
+
+	// Independent reset times filter logs per cycle accurately.
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&siteModelTokenWindow{}, &Log{}, &User{}))
+	DB, LOG_DB = db, db
+	common.OptionMap = make(map[string]string)
+	common.RedisEnabled = false
+	common.LogConsumeEnabled = true
+	common.UserDailyTokenLimitEnabled = true
+	common.UserDailyTokenLimit = 100
+	common.SiteDailyTokenLimitEnabled = true
+	common.SiteDailyTokenLimit = 500
+	common.UserTokenLimitsDisplayEnabled = true
+
+	require.NoError(t, db.Create(&User{Id: 42, Username: "alice", Password: "password123", AffCode: "alice42"}).Error)
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, loc)
+	require.NoError(t, db.Create(&[]Log{
+		{UserId: 42, ModelName: "m-a", Type: LogTypeConsume, CreatedAt: time.Date(2026, 12, 30, 7, 30, 0, 0, loc).Unix(), PromptTokens: 100},
+		{UserId: 42, ModelName: "m-a", Type: LogTypeConsume, CreatedAt: time.Date(2026, 12, 30, 8, 30, 0, 0, loc).Unix(), PromptTokens: 30},
+	}).Error)
+
+	require.NoError(t, updateOptionMap("UserDailyTokenResetTime", "08:00"))
+	require.NoError(t, updateOptionMap("SiteDailyTokenResetTime", "00:00"))
+	require.NoError(t, updateOptionMap("UserModelDailyTokenResetTime", "08:00"))
+	require.NoError(t, updateOptionMap(userModelDailyTokenLimitsOption, `[{"model":"m-a","limit":50}]`))
+
+	summary, err := GetDailyTokenUsageSummary(t.Context(), now)
+	require.NoError(t, err)
+	assert.Equal(t, "08:00", summary.UserResetTime)
+	assert.Equal(t, "00:00", summary.SiteResetTime)
+	assert.Equal(t, time.Date(2026, 12, 31, 8, 0, 0, 0, loc).UnixMilli(), summary.UserResetAt)
+	assert.Equal(t, time.Date(2026, 12, 31, 0, 0, 0, 0, loc).UnixMilli(), summary.ResetAt)
+	assert.EqualValues(t, 130, summary.SiteUsed)
+	require.Equal(t, []DailyTokenUserUsage{{UserID: 42, Username: "alice", UsedTokens: 30}}, summary.Users)
+
+	statuses, err := GetUserModelDailyTokenLimitStatuses(t.Context(), now)
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+	assert.Equal(t, "08:00", statuses[0].ResetTime)
+	assert.Equal(t, time.Date(2026, 12, 31, 8, 0, 0, 0, loc).UnixMilli(), statuses[0].ResetAt)
+	require.Equal(t, []UserModelDailyTokenUserUsage{{UserID: 42, Username: "alice", UsedTokens: 30}}, statuses[0].Users)
 }

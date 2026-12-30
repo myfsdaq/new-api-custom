@@ -37,8 +37,8 @@ func CheckUserModelDailyTokenLimit(c *gin.Context, modelName string) *types.NewA
 	if limitedModel == "" {
 		return nil
 	}
-	nextMidnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
-	seconds := max(1, int64((nextMidnight.Sub(now)+time.Second-1)/time.Second))
+	_, _, nextReset := common.DailyCycleBounds(now, common.UserModelDailyTokenResetTime)
+	seconds := max(1, int64((nextReset.Sub(now)+time.Second-1)/time.Second))
 	c.Header("Retry-After", strconv.FormatInt(seconds, 10))
 	message := i18n.T(c, i18n.MsgUserModelDailyTokenLimitReached, map[string]any{"Model": limitedModel})
 	return types.NewErrorWithStatusCode(errors.New(message), "user_model_daily_token_limit_exceeded", http.StatusTooManyRequests, types.ErrOptionWithSkipRetry())

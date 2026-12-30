@@ -44,12 +44,15 @@ const SECURITY_SECTIONS = [
           UserDailyTokenLimitEnabled: settings.UserDailyTokenLimitEnabled,
           UserDailyTokenLimit: settings.UserDailyTokenLimit,
           UserDailyTokenLimitExemptions: settings.UserDailyTokenLimitExemptions,
+          UserDailyTokenResetTime: settings.UserDailyTokenResetTime,
           SiteDailyTokenLimitEnabled: settings.SiteDailyTokenLimitEnabled,
           SiteDailyTokenLimit: settings.SiteDailyTokenLimit,
+          SiteDailyTokenResetTime: settings.SiteDailyTokenResetTime,
           SiteModelTokenLimits: settings.SiteModelTokenLimits,
           UserModelDailyTokenLimits: settings.UserModelDailyTokenLimits,
           UserModelDailyTokenLimitExemptions:
             settings.UserModelDailyTokenLimitExemptions,
+          UserModelDailyTokenResetTime: settings.UserModelDailyTokenResetTime,
           UserTokenLimitsDisplayEnabled: settings.UserTokenLimitsDisplayEnabled,
         }}
       />

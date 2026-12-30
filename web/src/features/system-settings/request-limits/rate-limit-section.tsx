@@ -80,6 +80,8 @@ const isValidJSON = (value: string | undefined) => {
   }
 }
 
+const RESET_TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/
+
 const createRateLimitSchema = (t: (key: string) => string) =>
   z.object({
     ModelRequestRateLimitEnabled: z.boolean(),
@@ -98,11 +100,29 @@ const createRateLimitSchema = (t: (key: string) => string) =>
     UserDailyTokenLimitEnabled: z.boolean(),
     UserDailyTokenLimit: z.number().min(1).max(1000000000000),
     UserDailyTokenLimitExemptions: z.string().optional(),
+    UserDailyTokenResetTime: z
+      .string()
+      .regex(
+        RESET_TIME_REGEX,
+        t('Reset time must use HH:MM format (00:00 to 23:59)')
+      ),
     SiteDailyTokenLimitEnabled: z.boolean(),
     SiteDailyTokenLimit: z.number().min(1).max(1000000000000),
+    SiteDailyTokenResetTime: z
+      .string()
+      .regex(
+        RESET_TIME_REGEX,
+        t('Reset time must use HH:MM format (00:00 to 23:59)')
+      ),
     SiteModelTokenLimits: createModelTokenLimitsSchema(t),
     UserModelDailyTokenLimits: createModelTokenLimitsSchema(t),
     UserModelDailyTokenLimitExemptions: z.string().optional(),
+    UserModelDailyTokenResetTime: z
+      .string()
+      .regex(
+        RESET_TIME_REGEX,
+        t('Reset time must use HH:MM format (00:00 to 23:59)')
+      ),
     UserTokenLimitsDisplayEnabled: z.boolean(),
   })
 
@@ -118,8 +138,10 @@ const DAILY_TOKEN_OPTION_KEYS = new Set([
   'UserDailyTokenLimitEnabled',
   'UserDailyTokenLimit',
   'UserDailyTokenLimitExemptions',
+  'UserDailyTokenResetTime',
   'SiteDailyTokenLimitEnabled',
   'SiteDailyTokenLimit',
+  'SiteDailyTokenResetTime',
 ])
 
 export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
@@ -140,10 +162,13 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   const userDailyUnsaved = Boolean(
     dirtyFields.UserDailyTokenLimitEnabled ||
     dirtyFields.UserDailyTokenLimit ||
-    dirtyFields.UserDailyTokenLimitExemptions
+    dirtyFields.UserDailyTokenLimitExemptions ||
+    dirtyFields.UserDailyTokenResetTime
   )
   const siteDailyUnsaved = Boolean(
-    dirtyFields.SiteDailyTokenLimitEnabled || dirtyFields.SiteDailyTokenLimit
+    dirtyFields.SiteDailyTokenLimitEnabled ||
+    dirtyFields.SiteDailyTokenLimit ||
+    dirtyFields.SiteDailyTokenResetTime
   )
 
   const onSubmit = async (values: RateLimitFormValues) => {
@@ -187,7 +212,8 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
       }
       if (
         key === 'UserModelDailyTokenLimits' ||
-        key === 'UserModelDailyTokenLimitExemptions'
+        key === 'UserModelDailyTokenLimitExemptions' ||
+        key === 'UserModelDailyTokenResetTime'
       ) {
         await queryClient.invalidateQueries({
           queryKey: USER_MODEL_DAILY_TOKEN_LIMIT_STATUS_QUERY_KEY,
@@ -333,7 +359,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             )}
           />
 
-          <div className='grid gap-4 md:grid-cols-2'>
+          <div className='grid gap-4 md:grid-cols-3'>
             <FormField
               control={form.control}
               name='UserDailyTokenLimit'
@@ -381,6 +407,23 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                 </FormItem>
               )}
             />
+
+            <FormField
+              control={form.control}
+              name='UserDailyTokenResetTime'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Daily reset time (user)')}</FormLabel>
+                  <FormControl>
+                    <Input type='time' step={60} {...field} />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Local time when user daily counters reset')}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
           </div>
 
           <UserDailyTokenUsage
@@ -411,31 +454,50 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             )}
           />
 
-          <FormField
-            control={form.control}
-            name='SiteDailyTokenLimit'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Site-wide daily token limit')}</FormLabel>
-                <FormControl>
-                  <Input
-                    type='number'
-                    min={1}
-                    max={1000000000000}
-                    step={1}
-                    {...field}
-                    onChange={(e) =>
-                      field.onChange(Number.parseInt(e.target.value) || 1)
-                    }
-                  />
-                </FormControl>
-                <FormDescription>
-                  {t('Maximum tokens used by all users each day')}
-                </FormDescription>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+          <div className='grid gap-4 md:grid-cols-2'>
+            <FormField
+              control={form.control}
+              name='SiteDailyTokenLimit'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Site-wide daily token limit')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={1}
+                      max={1000000000000}
+                      step={1}
+                      {...field}
+                      onChange={(e) =>
+                        field.onChange(Number.parseInt(e.target.value) || 1)
+                      }
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Maximum tokens used by all users each day')}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='SiteDailyTokenResetTime'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Daily reset time (site pool)')}</FormLabel>
+                  <FormControl>
+                    <Input type='time' step={60} {...field} />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Local time when the site token pool resets')}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </div>
 
           <SiteDailyTokenUsage
             query={dailyUsageQuery}

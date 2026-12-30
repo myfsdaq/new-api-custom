@@ -35,6 +35,9 @@ export type DailyTokenUserUsage = {
 export type DailyTokenUsageSummary = {
   date: string
   reset_at: number
+  user_reset_at?: number
+  user_reset_time?: string
+  site_reset_time?: string
   user_enabled: boolean
   user_limit: number
   site_enabled: boolean

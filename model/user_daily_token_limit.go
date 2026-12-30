@@ -30,30 +30,43 @@ type DailyTokenUserUsage struct {
 	Limited     bool   `json:"limited"`
 }
 
-// DailyTokenUsageSummary exposes today's per-user and site-wide token pool usage.
+// DailyTokenUsageSummary exposes current-cycle per-user and site-wide token pool usage.
 type DailyTokenUsageSummary struct {
-	Date         string                `json:"date"`
-	ResetAt      int64                 `json:"reset_at"`
-	UserEnabled  bool                  `json:"user_enabled"`
-	UserLimit    int64                 `json:"user_limit"`
-	SiteEnabled  bool                  `json:"site_enabled"`
-	SiteLimit    int64                 `json:"site_limit"`
-	SiteUsed     int64                 `json:"site_used"`
-	SiteLimited  bool                  `json:"site_limited"`
-	ActiveUsers  int                   `json:"active_users"`
-	LimitedUsers int                   `json:"limited_users"`
-	Users        []DailyTokenUserUsage `json:"users"`
+	Date          string                `json:"date"`
+	ResetAt       int64                 `json:"reset_at"`
+	UserResetAt   int64                 `json:"user_reset_at"`
+	UserResetTime string                `json:"user_reset_time"`
+	SiteResetTime string                `json:"site_reset_time"`
+	UserEnabled   bool                  `json:"user_enabled"`
+	UserLimit     int64                 `json:"user_limit"`
+	SiteEnabled   bool                  `json:"site_enabled"`
+	SiteLimit     int64                 `json:"site_limit"`
+	SiteUsed      int64                 `json:"site_used"`
+	SiteLimited   bool                  `json:"site_limited"`
+	ActiveUsers   int                   `json:"active_users"`
+	LimitedUsers  int                   `json:"limited_users"`
+	Users         []DailyTokenUserUsage `json:"users"`
 }
 
 var dailyTokenState = struct {
 	sync.Mutex
-	date   string
-	loaded bool
-	users  map[int]int64
-	site   int64
+	date       string
+	loaded     bool
+	siteDate   string
+	siteLoaded bool
+	users      map[int]int64
+	site       int64
 }{users: make(map[int]int64)}
 
-func dailyTokenDate() string { return time.Now().Format("2006-01-02") }
+func dailyTokenDate() string {
+	key, _, _ := common.DailyCycleBounds(time.Now(), common.UserDailyTokenResetTime)
+	return key
+}
+
+func dailySiteTokenDate() string {
+	key, _, _ := common.DailyCycleBounds(time.Now(), common.SiteDailyTokenResetTime)
+	return key
+}
 
 func dailyUserTokenKey(date string, userId int) string {
 	return "userDailyTokenLimit:" + date + ":" + strconv.Itoa(userId)
@@ -61,9 +74,7 @@ func dailyUserTokenKey(date string, userId int) string {
 
 const dailySiteTokenKey = "siteDailyTokenLimit:"
 
-func queryDailyTokenUsageFromLogs(ctx context.Context, now time.Time) (map[int]int64, int64, error) {
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
-	dayEnd := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location()).Unix()
+func queryDailyTokenUsageFromLogs(ctx context.Context, start time.Time, end time.Time) (map[int]int64, int64, error) {
 	var rows []struct {
 		UserId           int
 		PromptTokens     int64
@@ -71,7 +82,7 @@ func queryDailyTokenUsageFromLogs(ctx context.Context, now time.Time) (map[int]i
 	}
 	err := LOG_DB.WithContext(ctx).Model(&Log{}).
 		Select("user_id, COALESCE(sum(prompt_tokens), 0) AS prompt_tokens, COALESCE(sum(completion_tokens), 0) AS completion_tokens").
-		Where("type = ? AND created_at >= ? AND created_at < ?", LogTypeConsume, dayStart, dayEnd).
+		Where("type = ? AND created_at >= ? AND created_at < ?", LogTypeConsume, start.Unix(), end.Unix()).
 		Group("user_id").
 		Scan(&rows).Error
 	if err != nil {
@@ -99,43 +110,85 @@ func queryDailyTokenUsageFromLogs(ctx context.Context, now time.Time) (map[int]i
 }
 
 func ensureDailyTokenStateLocked(now time.Time) {
-	date := now.Format("2006-01-02")
-	if dailyTokenState.loaded && dailyTokenState.date == date {
+	userKey, userStart, userEnd := common.DailyCycleBounds(now, common.UserDailyTokenResetTime)
+	siteKey, siteStart, siteEnd := common.DailyCycleBounds(now, common.SiteDailyTokenResetTime)
+	needUserLoad := !dailyTokenState.loaded && LOG_DB != nil
+	needSiteLoad := !dailyTokenState.siteLoaded && LOG_DB != nil
+	userReset := !dailyTokenState.loaded || dailyTokenState.date != userKey
+	siteReset := !dailyTokenState.siteLoaded || dailyTokenState.siteDate != siteKey
+
+	if userReset {
+		dailyTokenState.date = userKey
+		dailyTokenState.users = make(map[int]int64)
+		dailyTokenState.loaded = true
+	}
+	if siteReset {
+		dailyTokenState.siteDate = siteKey
+		dailyTokenState.site = 0
+		dailyTokenState.siteLoaded = true
+	}
+	if !needUserLoad && !needSiteLoad {
 		return
 	}
-	needLoad := !dailyTokenState.loaded && LOG_DB != nil
-	dailyTokenState.date = date
-	dailyTokenState.users = make(map[int]int64)
-	dailyTokenState.site = 0
-	dailyTokenState.loaded = true
-	if !needLoad {
+	if needUserLoad && needSiteLoad && userStart.Equal(siteStart) && userEnd.Equal(siteEnd) {
+		users, site, err := queryDailyTokenUsageFromLogs(context.Background(), userStart, userEnd)
+		if err != nil {
+			common.SysError(common.LogText("failed to load daily token usage for %s: %v", userKey, err))
+			return
+		}
+		dailyTokenState.users = users
+		dailyTokenState.site = site
+		common.SysLog(common.LogText("loaded daily token usage for %s: %d users, %d total tokens", userKey, len(dailyTokenState.users), dailyTokenState.site))
 		return
 	}
-	users, site, err := queryDailyTokenUsageFromLogs(context.Background(), now)
-	if err != nil {
-		common.SysError(common.LogText("failed to load daily token usage for %s: %v", date, err))
-		return
+	if needUserLoad {
+		users, _, err := queryDailyTokenUsageFromLogs(context.Background(), userStart, userEnd)
+		if err != nil {
+			common.SysError(common.LogText("failed to load daily token usage for %s: %v", userKey, err))
+		} else {
+			dailyTokenState.users = users
+		}
 	}
-	dailyTokenState.users = users
-	dailyTokenState.site = site
-	common.SysLog(common.LogText("loaded daily token usage for %s: %d users, %d total tokens", date, len(dailyTokenState.users), dailyTokenState.site))
+	if needSiteLoad {
+		_, site, err := queryDailyTokenUsageFromLogs(context.Background(), siteStart, siteEnd)
+		if err != nil {
+			common.SysError(common.LogText("failed to load daily token usage for %s: %v", siteKey, err))
+		} else {
+			dailyTokenState.site = site
+		}
+	}
 }
 
-// GetDailyTokenUsageSummary returns today's per-user token usage and the
+// GetDailyTokenUsageSummary returns current-cycle per-user token usage and the
 // site-wide token pool usage, combining consume logs with live limit counters.
 func GetDailyTokenUsageSummary(ctx context.Context, now time.Time) (*DailyTokenUsageSummary, error) {
-	date := now.Format("2006-01-02")
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	resetAt := dayStart.AddDate(0, 0, 1).UnixMilli()
+	userKey, userStart, userEnd := common.DailyCycleBounds(now, common.UserDailyTokenResetTime)
+	siteKey, siteStart, siteEnd := common.DailyCycleBounds(now, common.SiteDailyTokenResetTime)
+	userResetAt := userEnd.UnixMilli()
+	siteResetAt := siteEnd.UnixMilli()
+	userResetTime, _ := common.NormalizeDailyResetTime(common.UserDailyTokenResetTime)
+	siteResetTime, _ := common.NormalizeDailyResetTime(common.SiteDailyTokenResetTime)
 
 	logsAvailable := LOG_DB != nil && common.LogConsumeEnabled
 	userTotals := make(map[int]int64)
 	var siteTotal int64
 	if logsAvailable {
-		var err error
-		userTotals, siteTotal, err = queryDailyTokenUsageFromLogs(ctx, now)
-		if err != nil {
-			return nil, err
+		if userStart.Equal(siteStart) && userEnd.Equal(siteEnd) {
+			var err error
+			userTotals, siteTotal, err = queryDailyTokenUsageFromLogs(ctx, userStart, userEnd)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			var err error
+			userTotals, _, err = queryDailyTokenUsageFromLogs(ctx, userStart, userEnd)
+			if err != nil {
+				return nil, err
+			}
+			_, siteTotal, err = queryDailyTokenUsageFromLogs(ctx, siteStart, siteEnd)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -154,7 +207,7 @@ func GetDailyTokenUsageSummary(ctx context.Context, now time.Time) (*DailyTokenU
 		}
 		dailyTokenState.Unlock()
 	} else if common.RedisEnabled && common.SiteDailyTokenLimitEnabled {
-		redisSite, err := redisDailyTokens(dailySiteTokenKey + date)
+		redisSite, err := redisDailyTokens(dailySiteTokenKey + siteKey)
 		if err != nil {
 			if !logsAvailable {
 				return nil, err
@@ -184,7 +237,7 @@ func GetDailyTokenUsageSummary(ctx context.Context, now time.Time) (*DailyTokenU
 			Limited:    limited,
 		})
 	}
-	if userSum > siteTotal {
+	if userKey == siteKey && userSum > siteTotal {
 		siteTotal = userSum
 	}
 
@@ -226,17 +279,20 @@ func GetDailyTokenUsageSummary(ctx context.Context, now time.Time) (*DailyTokenU
 	}
 
 	return &DailyTokenUsageSummary{
-		Date:         date,
-		ResetAt:      resetAt,
-		UserEnabled:  common.UserDailyTokenLimitEnabled,
-		UserLimit:    common.UserDailyTokenLimit,
-		SiteEnabled:  common.SiteDailyTokenLimitEnabled,
-		SiteLimit:    common.SiteDailyTokenLimit,
-		SiteUsed:     siteTotal,
-		SiteLimited:  common.SiteDailyTokenLimitEnabled && siteTotal >= common.SiteDailyTokenLimit,
-		ActiveUsers:  activeUsers,
-		LimitedUsers: limitedUsers,
-		Users:        users,
+		Date:          siteStart.Format("2006-01-02"),
+		ResetAt:       siteResetAt,
+		UserResetAt:   userResetAt,
+		UserResetTime: userResetTime,
+		SiteResetTime: siteResetTime,
+		UserEnabled:   common.UserDailyTokenLimitEnabled,
+		UserLimit:     common.UserDailyTokenLimit,
+		SiteEnabled:   common.SiteDailyTokenLimitEnabled,
+		SiteLimit:     common.SiteDailyTokenLimit,
+		SiteUsed:      siteTotal,
+		SiteLimited:   common.SiteDailyTokenLimitEnabled && siteTotal >= common.SiteDailyTokenLimit,
+		ActiveUsers:   activeUsers,
+		LimitedUsers:  limitedUsers,
+		Users:         users,
 	}, nil
 }
 
@@ -267,18 +323,17 @@ func redisDailyTokens(key string) (int64, error) {
 }
 
 func currentDailyTokens(userId int) (int64, int64, error) {
-	date := dailyTokenDate()
 	if common.RedisEnabled {
 		var userTokens, siteTokens int64
 		var err error
 		if common.UserDailyTokenLimitEnabled && userId > 0 {
-			userTokens, err = redisDailyTokens(dailyUserTokenKey(date, userId))
+			userTokens, err = redisDailyTokens(dailyUserTokenKey(dailyTokenDate(), userId))
 			if err != nil {
 				return 0, 0, err
 			}
 		}
 		if common.SiteDailyTokenLimitEnabled {
-			siteTokens, err = redisDailyTokens(dailySiteTokenKey + date)
+			siteTokens, err = redisDailyTokens(dailySiteTokenKey + dailySiteTokenDate())
 			if err != nil {
 				return 0, 0, err
 			}
@@ -327,11 +382,10 @@ func recordDailyTokenUsage(userId int, promptTokens int, completionTokens int) {
 	if tokens <= 0 {
 		return
 	}
-	date := dailyTokenDate()
 	if common.RedisEnabled {
 		ctx := context.Background()
 		if common.UserDailyTokenLimitEnabled && userId > 0 {
-			key := dailyUserTokenKey(date, userId)
+			key := dailyUserTokenKey(dailyTokenDate(), userId)
 			if err := common.RDB.IncrBy(ctx, key, tokens).Err(); err != nil {
 				common.SysLog(common.LogText("failed to record daily token usage for user %d: %v", userId, err))
 			} else {
@@ -339,7 +393,7 @@ func recordDailyTokenUsage(userId int, promptTokens int, completionTokens int) {
 			}
 		}
 		if common.SiteDailyTokenLimitEnabled {
-			key := dailySiteTokenKey + date
+			key := dailySiteTokenKey + dailySiteTokenDate()
 			if err := common.RDB.IncrBy(ctx, key, tokens).Err(); err != nil {
 				common.SysLog(common.LogText("failed to record site daily token usage: %v", err))
 			} else {

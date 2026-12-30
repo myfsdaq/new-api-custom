@@ -2,8 +2,10 @@ package common
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func parseUserConcurrencyExemptions(value string) ([]int, error) {
@@ -96,4 +98,58 @@ func SetUserModelDailyTokenLimitExemptions(value string) error {
 func IsUserModelDailyTokenExempt(userId int) bool {
 	_, ok := UserModelDailyTokenExemptUIDs.Load(userId)
 	return ok
+}
+
+// ParseDailyResetTime parses a local daily reset clock in strict HH:MM format.
+// An empty string defaults to midnight (00:00).
+func ParseDailyResetTime(value string) (int, int, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return 0, 0, nil
+	}
+	if len(trimmed) != 5 || trimmed[2] != ':' {
+		return 0, 0, errors.New("Reset time must use HH:MM format (00:00 to 23:59)")
+	}
+	hour, err := strconv.Atoi(trimmed[:2])
+	if err != nil || hour < 0 || hour > 23 {
+		return 0, 0, errors.New("Reset time must use HH:MM format (00:00 to 23:59)")
+	}
+	minute, err := strconv.Atoi(trimmed[3:])
+	if err != nil || minute < 0 || minute > 59 {
+		return 0, 0, errors.New("Reset time must use HH:MM format (00:00 to 23:59)")
+	}
+	return hour, minute, nil
+}
+
+func ValidateDailyResetTime(value string) error {
+	_, _, err := ParseDailyResetTime(value)
+	return err
+}
+
+func NormalizeDailyResetTime(value string) (string, error) {
+	hour, minute, err := ParseDailyResetTime(value)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%02d:%02d", hour, minute), nil
+}
+
+// DailyCycleBounds returns the cycle key and local [start, end) window that
+// contains now for a daily reset clock (HH:MM). Midnight keeps the plain
+// YYYY-MM-DD key for compatibility with existing Redis keys.
+func DailyCycleBounds(now time.Time, resetTime string) (string, time.Time, time.Time) {
+	hour, minute, err := ParseDailyResetTime(resetTime)
+	if err != nil {
+		hour, minute = 0, 0
+	}
+	loc := now.Location()
+	start := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, loc)
+	if now.Before(start) {
+		start = start.AddDate(0, 0, -1)
+	}
+	end := start.AddDate(0, 0, 1)
+	if hour == 0 && minute == 0 {
+		return start.Format("2006-01-02"), start, end
+	}
+	return fmt.Sprintf("%s@%02d:%02d", start.Format("2006-01-02"), hour, minute), start, end
 }

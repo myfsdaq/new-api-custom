@@ -62,13 +62,17 @@ func GetUserTokenLimitsOverview(ctx context.Context, userId int, now time.Time) 
 	if !common.UserTokenLimitsDisplayEnabled {
 		return &UserTokenLimitsOverview{Enabled: false}, nil
 	}
-	date := now.Format("2006-01-02")
-	resetAt := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location()).UnixMilli()
+	_, _, userEnd := common.DailyCycleBounds(now, common.UserDailyTokenResetTime)
+	_, siteStart, siteEnd := common.DailyCycleBounds(now, common.SiteDailyTokenResetTime)
+	userModelDate, _, userModelEnd := common.DailyCycleBounds(now, common.UserModelDailyTokenResetTime)
+	userResetAt := userEnd.UnixMilli()
+	siteResetAt := siteEnd.UnixMilli()
+	userModelResetAt := userModelEnd.UnixMilli()
 
 	overview := &UserTokenLimitsOverview{
 		Enabled:    true,
-		Date:       date,
-		ResetAt:    resetAt,
+		Date:       siteStart.Format("2006-01-02"),
+		ResetAt:    siteResetAt,
 		UserModels: []UserModelDailyTokenLimitView{},
 		SiteModels: []SiteModelTokenLimitView{},
 	}
@@ -87,7 +91,7 @@ func GetUserTokenLimitsOverview(ctx context.Context, userId int, now time.Time) 
 				RemainingTokens: max(0, common.UserDailyTokenLimit-userUsed),
 				Exempt:          exempt,
 				Limited:         !exempt && userUsed >= common.UserDailyTokenLimit,
-				ResetAt:         resetAt,
+				ResetAt:         userResetAt,
 			}
 		}
 		if common.SiteDailyTokenLimitEnabled {
@@ -97,7 +101,7 @@ func GetUserTokenLimitsOverview(ctx context.Context, userId int, now time.Time) 
 				UsedTokens:      siteUsed,
 				RemainingTokens: max(0, common.SiteDailyTokenLimit-siteUsed),
 				Limited:         siteUsed >= common.SiteDailyTokenLimit,
-				ResetAt:         resetAt,
+				ResetAt:         siteResetAt,
 			}
 		}
 	}
@@ -107,7 +111,7 @@ func GetUserTokenLimitsOverview(ctx context.Context, userId int, now time.Time) 
 		overview.UserModels = make([]UserModelDailyTokenLimitView, 0, len(ruleSet.rules))
 		if common.RedisEnabled {
 			for _, rule := range ruleSet.rules {
-				used, err := redisDailyTokens(dailyUserModelTokenKey(date, userId, rule.key))
+				used, err := redisDailyTokens(dailyUserModelTokenKey(userModelDate, userId, rule.key))
 				if err != nil {
 					return nil, err
 				}
@@ -118,7 +122,7 @@ func GetUserTokenLimitsOverview(ctx context.Context, userId int, now time.Time) 
 					RemainingTokens: max(0, rule.limit-used),
 					Exempt:          exempt,
 					Limited:         !exempt && used >= rule.limit,
-					ResetAt:         resetAt,
+					ResetAt:         userModelResetAt,
 				})
 			}
 		} else {
@@ -134,7 +138,7 @@ func GetUserTokenLimitsOverview(ctx context.Context, userId int, now time.Time) 
 					RemainingTokens: max(0, rule.limit-used),
 					Exempt:          exempt,
 					Limited:         !exempt && used >= rule.limit,
-					ResetAt:         resetAt,
+					ResetAt:         userModelResetAt,
 				})
 			}
 			userModelDailyState.Unlock()

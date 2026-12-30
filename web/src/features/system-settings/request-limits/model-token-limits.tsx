@@ -60,10 +60,19 @@ import {
   MAX_LIMITED_MODELS,
   MAX_MODEL_TOKENS,
   MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
+  updateModelTokenLimitResetAt,
   updateModelTokenLimitUsedTokens,
   type ModelTokenLimitStatus,
 } from './lib/model-token-limits'
 import type { RateLimitFormValues } from './rate-limit-section'
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function toLocalDateTimeInput(ms: number): string {
+  const date = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 
 function ModelTokenLimitStatusRow(props: {
   status?: ModelTokenLimitStatus
@@ -73,15 +82,16 @@ function ModelTokenLimitStatusRow(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const [editing, setEditing] = useState(false)
+  const [editMode, setEditMode] = useState<'none' | 'usage' | 'reset'>('none')
   const [draftUsed, setDraftUsed] = useState(0)
+  const [draftResetInput, setDraftResetInput] = useState('')
   const [validationError, setValidationError] = useState<string | null>(null)
   const updateMutation = useMutation({
     mutationFn: async (payload: { model: string; used_tokens: number }) =>
       requireServerSuccess(await updateModelTokenLimitUsedTokens(payload)),
     onSuccess: async () => {
       toast.success(t('Model token usage updated'))
-      setEditing(false)
+      setEditMode('none')
       setValidationError(null)
       await queryClient.invalidateQueries({
         queryKey: MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
@@ -89,6 +99,21 @@ function ModelTokenLimitStatusRow(props: {
     },
     onError: (error: Error) => {
       handleServerError(error, t('Failed to update model token usage'))
+    },
+  })
+  const resetTimeMutation = useMutation({
+    mutationFn: async (payload: { model: string; reset_at: number }) =>
+      requireServerSuccess(await updateModelTokenLimitResetAt(payload)),
+    onSuccess: async () => {
+      toast.success(t('Model reset time updated'))
+      setEditMode('none')
+      setValidationError(null)
+      await queryClient.invalidateQueries({
+        queryKey: MODEL_TOKEN_LIMIT_STATUS_QUERY_KEY,
+      })
+    },
+    onError: (error: Error) => {
+      handleServerError(error, t('Failed to update model reset time'))
     },
   })
   const status = props.status
@@ -152,6 +177,21 @@ function ModelTokenLimitStatusRow(props: {
     updateMutation.mutate({ model: status.model, used_tokens: value })
   }
 
+  const submitResetAt = () => {
+    if (!draftResetInput) {
+      setValidationError(t('Select a valid reset time'))
+      return
+    }
+    const parsed = new Date(draftResetInput).getTime()
+    const now = Date.now()
+    if (!Number.isFinite(parsed) || parsed <= now || parsed > now + DAY_MS) {
+      setValidationError(t('Reset time must be within the next 24 hours'))
+      return
+    }
+    setValidationError(null)
+    resetTimeMutation.mutate({ model: status.model, reset_at: parsed })
+  }
+
   return (
     <div className='border-border/60 space-y-1.5 border-t pt-2 text-xs'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -163,19 +203,37 @@ function ModelTokenLimitStatusRow(props: {
           </span>
           <span className='text-muted-foreground tabular-nums'>{timeText}</span>
         </div>
-        {!editing && (
-          <Button
-            type='button'
-            variant='ghost'
-            size='sm'
-            onClick={() => {
-              setDraftUsed(status.used_tokens)
-              setValidationError(null)
-              setEditing(true)
-            }}
-          >
-            {t('Adjust usage')}
-          </Button>
+        {editMode === 'none' && (
+          <div className='flex flex-wrap items-center gap-1'>
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              onClick={() => {
+                const defaultMs =
+                  active && status.reset_at > Date.now()
+                    ? status.reset_at
+                    : Date.now() + DAY_MS - 60_000
+                setDraftResetInput(toLocalDateTimeInput(defaultMs))
+                setValidationError(null)
+                setEditMode('reset')
+              }}
+            >
+              {t('Adjust reset time')}
+            </Button>
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              onClick={() => {
+                setDraftUsed(status.used_tokens)
+                setValidationError(null)
+                setEditMode('usage')
+              }}
+            >
+              {t('Adjust usage')}
+            </Button>
+          </div>
         )}
       </div>
       {active && (
@@ -189,7 +247,7 @@ function ModelTokenLimitStatusRow(props: {
           }
         />
       )}
-      {editing && (
+      {editMode === 'usage' && (
         <div
           role='group'
           aria-label={t('Adjust usage')}
@@ -231,7 +289,51 @@ function ModelTokenLimitStatusRow(props: {
             size='sm'
             disabled={updateMutation.isPending}
             onClick={() => {
-              setEditing(false)
+              setEditMode('none')
+              setValidationError(null)
+            }}
+          >
+            {t('Cancel')}
+          </Button>
+          {validationError && (
+            <span role='alert' className='text-destructive w-full text-xs'>
+              {validationError}
+            </span>
+          )}
+        </div>
+      )}
+      {editMode === 'reset' && (
+        <div
+          role='group'
+          aria-label={t('Adjust reset time')}
+          className='flex flex-wrap items-center gap-2 pt-1'
+        >
+          <Input
+            type='datetime-local'
+            aria-label={t('Next reset time')}
+            value={draftResetInput}
+            onChange={(e) => {
+              setDraftResetInput(e.target.value)
+              if (validationError) setValidationError(null)
+            }}
+            disabled={resetTimeMutation.isPending}
+            className='h-8 w-52'
+          />
+          <Button
+            type='button'
+            size='sm'
+            disabled={resetTimeMutation.isPending}
+            onClick={submitResetAt}
+          >
+            {t('Apply')}
+          </Button>
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            disabled={resetTimeMutation.isPending}
+            onClick={() => {
+              setEditMode('none')
               setValidationError(null)
             }}
           >

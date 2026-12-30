@@ -63,6 +63,19 @@ export async function updateModelTokenLimitUsedTokens(payload: {
   return res.data
 }
 
+export async function updateModelTokenLimitResetAt(payload: {
+  model: string
+  reset_at: number
+}): Promise<{
+  success: boolean
+  message?: string
+  message_key?: string
+  data?: ModelTokenLimitStatus
+}> {
+  const res = await api.put('/api/option/model_token_limits/reset_at', payload)
+  return res.data
+}
+
 const encoder = new TextEncoder()
 
 export function createModelTokenLimitsSchema(t: (key: string) => string) {

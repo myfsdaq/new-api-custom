@@ -36,6 +36,7 @@ export type UserModelDailyTokenLimitStatus = {
   limit: number
   date: string
   reset_at: number
+  reset_time?: string
   active_users: number
   limited_users: number
   users: UserModelDailyTokenUserUsage[]

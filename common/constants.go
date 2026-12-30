@@ -82,12 +82,15 @@ var UserConcurrencyExemptUIDs sync.Map
 var UserDailyTokenLimitEnabled = false
 var UserDailyTokenLimit int64 = 1000000
 var UserDailyTokenLimitExemptions = ""
+var UserDailyTokenResetTime = "00:00"
 var UserDailyTokenExemptUIDs sync.Map
 var UserModelDailyTokenLimitExemptions = ""
+var UserModelDailyTokenResetTime = "00:00"
 var UserModelDailyTokenExemptUIDs sync.Map
 var UserTokenLimitsDisplayEnabled = false
 var SiteDailyTokenLimitEnabled = false
 var SiteDailyTokenLimit int64 = 10000000
+var SiteDailyTokenResetTime = "00:00"
 var ClientRestrictionEnabled = false
 var ClientRestrictionMode = "block"
 var ClientRestrictionPresets = ""

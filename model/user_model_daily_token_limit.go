@@ -40,6 +40,7 @@ type UserModelDailyTokenLimitStatus struct {
 	Limit        int64                          `json:"limit"`
 	Date         string                         `json:"date"`
 	ResetAt      int64                          `json:"reset_at"`
+	ResetTime    string                         `json:"reset_time"`
 	ActiveUsers  int                            `json:"active_users"`
 	LimitedUsers int                            `json:"limited_users"`
 	Users        []UserModelDailyTokenUserUsage `json:"users"`
@@ -78,13 +79,11 @@ func dailyUserModelTokenKey(date string, userId int, modelKey string) string {
 	return "userDailyModelTokenLimit:" + date + ":" + strconv.Itoa(userId) + ":" + hex.EncodeToString(common.Sha256Raw([]byte(modelKey)))
 }
 
-func queryUserModelDailyUsageFromLogs(ctx context.Context, now time.Time, limits map[string]int64) (map[int]map[string]int64, error) {
+func queryUserModelDailyUsageFromLogs(ctx context.Context, start time.Time, end time.Time, limits map[string]int64) (map[int]map[string]int64, error) {
 	usage := make(map[int]map[string]int64)
 	if len(limits) == 0 {
 		return usage, nil
 	}
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
-	dayEnd := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location()).Unix()
 	var rows []struct {
 		UserId           int
 		ModelName        string
@@ -93,7 +92,7 @@ func queryUserModelDailyUsageFromLogs(ctx context.Context, now time.Time, limits
 	}
 	err := LOG_DB.WithContext(ctx).Model(&Log{}).
 		Select("user_id, model_name, COALESCE(sum(prompt_tokens), 0) AS prompt_tokens, COALESCE(sum(completion_tokens), 0) AS completion_tokens").
-		Where("type = ? AND created_at >= ? AND created_at < ?", LogTypeConsume, dayStart, dayEnd).
+		Where("type = ? AND created_at >= ? AND created_at < ?", LogTypeConsume, start.Unix(), end.Unix()).
 		Group("user_id, model_name").
 		Scan(&rows).Error
 	if err != nil {
@@ -128,7 +127,7 @@ func queryUserModelDailyUsageFromLogs(ctx context.Context, now time.Time, limits
 }
 
 func ensureUserModelDailyStateLocked(now time.Time, limits map[string]int64) {
-	date := now.Format("2006-01-02")
+	date, start, end := common.DailyCycleBounds(now, common.UserModelDailyTokenResetTime)
 	if userModelDailyState.date != date {
 		userModelDailyState.date = date
 		userModelDailyState.usage = make(map[int]map[string]int64)
@@ -143,7 +142,7 @@ func ensureUserModelDailyStateLocked(now time.Time, limits map[string]int64) {
 	if LOG_DB == nil || !common.LogConsumeEnabled || len(limits) == 0 {
 		return
 	}
-	loaded, err := queryUserModelDailyUsageFromLogs(context.Background(), now, limits)
+	loaded, err := queryUserModelDailyUsageFromLogs(context.Background(), start, end, limits)
 	if err != nil {
 		common.SysError(common.LogText("failed to load per-user daily model token usage for %s: %v", date, err))
 		return
@@ -185,8 +184,9 @@ func CheckUserModelDailyTokenLimit(c *gin.Context, modelName string, now time.Ti
 	}
 	var used int64
 	if common.RedisEnabled {
+		date, _, _ := common.DailyCycleBounds(now, common.UserModelDailyTokenResetTime)
 		var err error
-		used, err = redisDailyTokens(dailyUserModelTokenKey(now.Format("2006-01-02"), userId, modelKey))
+		used, err = redisDailyTokens(dailyUserModelTokenKey(date, userId, modelKey))
 		if err != nil {
 			common.SysLog(common.LogText("failed to read per-user daily model token usage for user %d model %s: %v", userId, modelKey, err))
 			return ""
@@ -234,7 +234,8 @@ func recordUserModelDailyTokenUsage(c *gin.Context, userId int, modelName string
 	}
 	now := time.Now()
 	if common.RedisEnabled {
-		key := dailyUserModelTokenKey(now.Format("2006-01-02"), userId, modelKey)
+		date, _, _ := common.DailyCycleBounds(now, common.UserModelDailyTokenResetTime)
+		key := dailyUserModelTokenKey(date, userId, modelKey)
 		ctx := context.Background()
 		if err := common.RDB.IncrBy(ctx, key, tokens).Err(); err != nil {
 			common.SysLog(common.LogText("failed to record per-user daily model token usage for user %d model %s: %v", userId, modelKey, err))
@@ -275,14 +276,14 @@ func GetUserModelDailyTokenLimitStatuses(ctx context.Context, now time.Time) ([]
 		return []UserModelDailyTokenLimitStatus{}, nil
 	}
 
-	date := now.Format("2006-01-02")
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	resetAt := dayStart.AddDate(0, 0, 1).UnixMilli()
+	date, start, end := common.DailyCycleBounds(now, common.UserModelDailyTokenResetTime)
+	resetAt := end.UnixMilli()
+	resetTime, _ := common.NormalizeDailyResetTime(common.UserModelDailyTokenResetTime)
 	logsAvailable := LOG_DB != nil && common.LogConsumeEnabled
 
 	byModel := make(map[string]map[int]int64, len(ruleSet.rules))
 	if logsAvailable {
-		logged, err := queryUserModelDailyUsageFromLogs(ctx, now, ruleSet.limits)
+		logged, err := queryUserModelDailyUsageFromLogs(ctx, start, end, ruleSet.limits)
 		if err != nil {
 			return nil, err
 		}
@@ -367,8 +368,9 @@ func GetUserModelDailyTokenLimitStatuses(ctx context.Context, now time.Time) ([]
 		statuses = append(statuses, UserModelDailyTokenLimitStatus{
 			Model:        rule.model,
 			Limit:        rule.limit,
-			Date:         date,
+			Date:         start.Format("2006-01-02"),
 			ResetAt:      resetAt,
+			ResetTime:    resetTime,
 			ActiveUsers:  activeUsers,
 			LimitedUsers: limitedUsers,
 			Users:        users,

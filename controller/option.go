@@ -482,6 +482,34 @@ func UpdateSiteModelTokenLimitUsedTokens(c *gin.Context) {
 	common.ApiSuccess(c, status)
 }
 
+func UpdateSiteModelTokenLimitResetAt(c *gin.Context) {
+	var request struct {
+		Model   string `json:"model"`
+		ResetAt *int64 `json:"reset_at"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.ResetAt == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	status, err := model.UpdateSiteModelTokenLimitResetAt(c.Request.Context(), request.Model, *request.ResetAt, time.Now())
+	if err != nil {
+		switch {
+		case errors.Is(err, model.ErrSiteModelTokenLimitNotFound):
+			common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Model token limit not found"))
+		case errors.Is(err, model.ErrInvalidSiteModelTokenResetTime):
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Reset time must be within the next 24 hours"))
+		default:
+			common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to update model reset time"))
+		}
+		return
+	}
+	recordManageAudit(c, "option.model_token_limit.reset_at.update", map[string]any{
+		"model":    status.Model,
+		"reset_at": status.ResetAt,
+	})
+	common.ApiSuccess(c, status)
+}
+
 func GetDailyTokenUsage(c *gin.Context) {
 	summary, err := model.GetDailyTokenUsageSummary(c.Request.Context(), time.Now())
 	if err != nil {

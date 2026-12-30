@@ -49,11 +49,14 @@ const defaults = {
   UserDailyTokenLimitEnabled: false,
   UserDailyTokenLimit: 1000000,
   UserDailyTokenLimitExemptions: '',
+  UserDailyTokenResetTime: '00:00',
   SiteDailyTokenLimitEnabled: false,
   SiteDailyTokenLimit: 10000000,
+  SiteDailyTokenResetTime: '00:00',
   SiteModelTokenLimits: [],
   UserModelDailyTokenLimits: [],
   UserModelDailyTokenLimitExemptions: '',
+  UserModelDailyTokenResetTime: '00:00',
   UserTokenLimitsDisplayEnabled: false,
 }
 
@@ -759,6 +762,113 @@ describe('Per-user concurrency settings', () => {
     expect(put).toHaveBeenCalledWith('/api/option/', {
       key: 'UserTokenLimitsDisplayEnabled',
       value: true,
+    })
+  })
+
+  it('saves independent daily reset times and adjusts a site model reset time inline', async () => {
+    const futureReset = Date.now() + 6 * 60 * 60 * 1000
+    const startedAt = futureReset - 24 * 60 * 60 * 1000
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const targetDate = new Date(Date.now() + 12 * 60 * 60 * 1000)
+    targetDate.setSeconds(0, 0)
+    const targetInput = `${targetDate.getFullYear()}-${pad(targetDate.getMonth() + 1)}-${pad(targetDate.getDate())}T${pad(targetDate.getHours())}:${pad(targetDate.getMinutes())}`
+
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/option/daily_token_usage') {
+        return {
+          data: {
+            success: true,
+            data: {
+              date: '2026-12-30',
+              reset_at: futureReset,
+              user_reset_at: futureReset,
+              user_reset_time: '00:00',
+              site_reset_time: '00:00',
+              user_enabled: false,
+              user_limit: 1000000,
+              site_enabled: false,
+              site_limit: 10000000,
+              site_used: 0,
+              site_limited: false,
+              active_users: 0,
+              limited_users: 0,
+              users: [],
+            },
+          },
+        }
+      }
+      if (url === '/api/option/model_token_limits/status') {
+        return {
+          data: {
+            success: true,
+            data: [
+              {
+                model: 'deepseek-v4.1-flash-1214',
+                limit: 500,
+                used_tokens: 120,
+                started_at: startedAt,
+                reset_at: futureReset,
+                limited: false,
+              },
+            ],
+          },
+        }
+      }
+      return { data: { success: true, data: [] } }
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+
+    await renderSettings('[{"model":"deepseek-v4.1-flash-1214","limit":500}]')
+
+    expect(await screen.findByText('120 / 500')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Adjust reset time' }))
+    const resetInput = screen.getByLabelText('Next reset time')
+    fireEvent.change(resetInput, { target: { value: '2020-01-01T08:00' } })
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Reset time must be within the next 24 hours'
+    )
+    expect(put).not.toHaveBeenCalled()
+
+    fireEvent.change(resetInput, { target: { value: targetInput } })
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/option/model_token_limits/reset_at',
+        {
+          model: 'deepseek-v4.1-flash-1214',
+          reset_at: targetDate.getTime(),
+        }
+      )
+    )
+
+    fireEvent.change(screen.getByLabelText('Daily reset time (user)'), {
+      target: { value: '08:00' },
+    })
+    fireEvent.change(screen.getByLabelText('Daily reset time (site pool)'), {
+      target: { value: '09:30' },
+    })
+    fireEvent.change(
+      screen.getByLabelText('Daily reset time (per-user models)'),
+      { target: { value: '07:15' } }
+    )
+    await user.click(screen.getByRole('button', { name: 'Save rate limits' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/option/', {
+        key: 'UserDailyTokenResetTime',
+        value: '08:00',
+      })
+    )
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'SiteDailyTokenResetTime',
+      value: '09:30',
+    })
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'UserModelDailyTokenResetTime',
+      value: '07:15',
     })
   })
 })

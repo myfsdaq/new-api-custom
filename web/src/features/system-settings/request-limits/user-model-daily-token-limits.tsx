@@ -316,31 +316,50 @@ export function UserModelDailyTokenLimits() {
             'Each user has an independent daily limit on actual input and output tokens for each listed model. Unlisted models have no per-user model limit.'
           )}{' '}
           {t(
-            "Limits reset every day at 00:00 local time. At the limit, only that user's new requests for that model are rejected until reset. Requests in progress continue."
+            "Limits reset daily at the configured local time. At the limit, only that user's new requests for that model are rejected until reset. Requests in progress continue."
           )}
         </FieldDescription>
 
-        <FormField
-          control={control}
-          name='UserModelDailyTokenLimitExemptions'
-          render={({ field }) => (
-            <FormItem className='max-w-md'>
-              <FormLabel>
-                {t('Per-user model daily limit exempt user IDs')}
-              </FormLabel>
-              <FormControl>
-                <Input
-                  placeholder={t('Comma-separated UIDs, for example: 1, 42')}
-                  {...field}
-                />
-              </FormControl>
-              <FormDescription>
-                {t('These UIDs bypass per-user daily token limits by model')}
-              </FormDescription>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+        <div className='grid gap-4 md:grid-cols-2'>
+          <FormField
+            control={control}
+            name='UserModelDailyTokenLimitExemptions'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>
+                  {t('Per-user model daily limit exempt user IDs')}
+                </FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder={t('Comma-separated UIDs, for example: 1, 42')}
+                    {...field}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t('These UIDs bypass per-user daily token limits by model')}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <FormField
+            control={control}
+            name='UserModelDailyTokenResetTime'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Daily reset time (per-user models)')}</FormLabel>
+                <FormControl>
+                  <Input type='time' step={60} {...field} />
+                </FormControl>
+                <FormDescription>
+                  {t('Local time when per-user daily model counters reset')}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        </div>
 
         {statusError && (
           <Alert variant='destructive'>

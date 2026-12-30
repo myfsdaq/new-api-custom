@@ -55,13 +55,16 @@ func InitOptionMap() {
 	common.OptionMap["UserDailyTokenLimitEnabled"] = strconv.FormatBool(common.UserDailyTokenLimitEnabled)
 	common.OptionMap["UserDailyTokenLimit"] = strconv.FormatInt(common.UserDailyTokenLimit, 10)
 	common.OptionMap["UserDailyTokenLimitExemptions"] = common.UserDailyTokenLimitExemptions
+	common.OptionMap["UserDailyTokenResetTime"] = common.UserDailyTokenResetTime
 	common.OptionMap["SiteDailyTokenLimitEnabled"] = strconv.FormatBool(common.SiteDailyTokenLimitEnabled)
 	common.OptionMap["SiteDailyTokenLimit"] = strconv.FormatInt(common.SiteDailyTokenLimit, 10)
+	common.OptionMap["SiteDailyTokenResetTime"] = common.SiteDailyTokenResetTime
 	common.OptionMap[siteModelTokenLimitsOption] = "[]"
 	siteModelTokenLimits.Store(nil)
 	common.OptionMap[userModelDailyTokenLimitsOption] = "[]"
 	userModelDailyTokenRules.Store(nil)
 	common.OptionMap["UserModelDailyTokenLimitExemptions"] = common.UserModelDailyTokenLimitExemptions
+	common.OptionMap["UserModelDailyTokenResetTime"] = common.UserModelDailyTokenResetTime
 	common.OptionMap["UserTokenLimitsDisplayEnabled"] = strconv.FormatBool(common.UserTokenLimitsDisplayEnabled)
 	common.OptionMap["ClientRestrictionEnabled"] = strconv.FormatBool(common.ClientRestrictionEnabled)
 	common.OptionMap["ClientRestrictionMode"] = common.ClientRestrictionMode
@@ -330,6 +333,12 @@ func validateOptionValue(key string, value string) error {
 	}
 	if key == "UserDailyTokenLimitExemptions" || key == "UserModelDailyTokenLimitExemptions" {
 		return common.ValidateUserConcurrencyLimitExemptions(value)
+	}
+	if key == "UserDailyTokenResetTime" || key == "SiteDailyTokenResetTime" || key == "UserModelDailyTokenResetTime" {
+		if err := common.ValidateDailyResetTime(value); err != nil {
+			return common.NewMessage("Reset time must use HH:MM format (00:00 to 23:59)")
+		}
+		return nil
 	}
 	if key == "ClientRestrictionMode" {
 		return common.ValidateClientRestrictionMode(value)
@@ -618,11 +627,48 @@ func updateOptionMap(key string, value string) (err error) {
 			return err
 		}
 		common.UserDailyTokenLimitExemptions = value
+	case "UserDailyTokenResetTime":
+		normalized, err := common.NormalizeDailyResetTime(value)
+		if err != nil {
+			return err
+		}
+		common.OptionMap[key] = normalized
+		if common.UserDailyTokenResetTime != normalized {
+			common.UserDailyTokenResetTime = normalized
+			dailyTokenState.Lock()
+			dailyTokenState.loaded = false
+			dailyTokenState.Unlock()
+		}
+	case "SiteDailyTokenResetTime":
+		normalized, err := common.NormalizeDailyResetTime(value)
+		if err != nil {
+			return err
+		}
+		common.OptionMap[key] = normalized
+		if common.SiteDailyTokenResetTime != normalized {
+			common.SiteDailyTokenResetTime = normalized
+			dailyTokenState.Lock()
+			dailyTokenState.siteLoaded = false
+			dailyTokenState.Unlock()
+		}
 	case "UserModelDailyTokenLimitExemptions":
 		if err := common.SetUserModelDailyTokenLimitExemptions(value); err != nil {
 			return err
 		}
 		common.UserModelDailyTokenLimitExemptions = value
+	case "UserModelDailyTokenResetTime":
+		normalized, err := common.NormalizeDailyResetTime(value)
+		if err != nil {
+			return err
+		}
+		common.OptionMap[key] = normalized
+		if common.UserModelDailyTokenResetTime != normalized {
+			common.UserModelDailyTokenResetTime = normalized
+			userModelDailyState.Lock()
+			userModelDailyState.loaded = false
+			userModelDailyState.rulesDirty = true
+			userModelDailyState.Unlock()
+		}
 	case "SiteDailyTokenLimit":
 		intValue, _ := strconv.ParseInt(value, 10, 64)
 		common.SiteDailyTokenLimit = intValue
